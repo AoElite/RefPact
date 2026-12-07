@@ -7,8 +7,7 @@ use refpact::{
     Layers, Rule, Violation,
 };
 
-mod support;
-use support::Removed;
+use crate::support::Removed;
 
 static LAYERED: LazyLock<Crate> = LazyLock::new(|| {
     Crate::options(concat!(
@@ -660,6 +659,47 @@ fn independent_slices() {
         .evaluate(&LAYERED)
         .unwrap_err();
     assert_eq!(one[0].code, ErrorCode::TooFewNodes);
+
+    // Slice encapsulation: external code may only enter each feature via its root module.
+    let app = Crate::from_memory(
+        "src/lib.rs",
+        &[
+            ("src/lib.rs", "pub mod features;\npub mod app;\n"),
+            ("src/features/mod.rs", "pub mod cart;\npub mod pay;\n"),
+            (
+                "src/features/cart/mod.rs",
+                "pub mod internal;\npub use internal::total;\n",
+            ),
+            ("src/features/cart/internal.rs", "pub fn total() {}\npub fn secret() {}\n"),
+            ("src/features/pay/mod.rs", "pub mod internal;\n"),
+            (
+                "src/features/pay/internal.rs",
+                "pub fn run() { crate::features::cart::total(); crate::features::cart::internal::secret(); }\n",
+            ),
+            (
+                "src/app.rs",
+                "pub fn go() { crate::features::cart::total(); crate::features::cart::internal::secret(); }\n",
+            ),
+        ],
+    )
+    .unwrap();
+    let encapsulated = rule("features are entered through their root only")
+        .modules(any_of(["crate::features::**"]))
+        .must_only_be_entered_through(
+            any_of(["crate::features::*"]),
+            any_of(["crate::features::*"]),
+        );
+    assert_eq!(
+        uses(&encapsulated.evaluate(&app).unwrap()),
+        vec![
+            place(
+                "src/features/pay/internal.rs",
+                1,
+                "crate::features::cart::internal::secret"
+            ),
+            place("src/app.rs", 1, "crate::features::cart::internal::secret"),
+        ]
+    );
 }
 
 // ---------------------------------------------------------------------------------------

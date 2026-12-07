@@ -1,30 +1,10 @@
 //! Allow-lists, cycles and baselines, on the planted fixture (`src/rings`).
 
 use std::path::PathBuf;
-use std::sync::LazyLock;
 
-use refpact::{
-    all_except, any_of, rule, Baseline, Crate, Detail, ErrorCode, Failure, Rule, Violation,
-};
+use refpact::{all_except, any_of, rule, Baseline, Detail, ErrorCode, Failure, Rule, Violation};
 
-static PLANTED: LazyLock<Crate> = LazyLock::new(|| {
-    Crate::options(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/rust/planted"
-    ))
-    .resolving_members()
-    .load()
-    .unwrap()
-});
-static APP: LazyLock<Crate> = LazyLock::new(|| {
-    Crate::options(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/rust/app"
-    ))
-    .resolving_members()
-    .load()
-    .unwrap()
-});
+use crate::fixtures::{APP, PLANTED};
 
 /// Line, kind and path of each violation.
 fn uses(rule: &Rule) -> Vec<(u32, String, String)> {

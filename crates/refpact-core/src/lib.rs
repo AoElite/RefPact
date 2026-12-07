@@ -46,7 +46,7 @@ pub use check::{Check, Checker, Custom, NoReferences, Scope, Seen, SeenMarker, S
 pub use diagram::{render_stale_diagram, DiagramFormat, DiagramLayer, DiagramNodes};
 pub use error::{ErrorCode, Role, RuleError};
 pub use eval::{evaluate, Prepared};
-pub use graph::{Chain, Edge, Graph, Search, Slices, Tangle};
+pub use graph::{Chain, Edge, Graph, IncomingEdge, Search, Slices, Tangle};
 pub use item_check::{CustomItems, ItemCheck, ItemChecker, ItemScope};
 pub use model::{
     Candidates, Certainty, Declaration, Fact, FactSet, KindFilter, Property, RawPattern, Reference,

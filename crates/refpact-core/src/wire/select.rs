@@ -3,8 +3,8 @@
 //! the rule sees, so that the binding finds the violations itself.
 
 use std::cell::RefCell;
-use std::fmt::Write;
 
+use super::json;
 use crate::check::{Check, Checker, Scope, Setup};
 use crate::error::Role;
 use crate::item_check::{ItemCheck, ItemChecker, ItemScope};
@@ -150,7 +150,11 @@ fn graph_text(scope: &Scope, subjects: bool, tangles: bool) -> String {
                 if number > 0 {
                     text.push(',');
                 }
-                let _ = write!(text, "[{node},{edge}]");
+                text.push('[');
+                json::write_usize(*node, &mut text);
+                text.push(',');
+                json::write_usize(*edge, &mut text);
+                text.push(']');
             }
             text.push_str("]}");
         }
@@ -184,7 +188,13 @@ fn graph_text(scope: &Scope, subjects: bool, tangles: bool) -> String {
                 .paths()
                 .position(|path| std::ptr::eq(path, edge.target))
                 .expect("the path of an edge is a path of its reference");
-            let _ = write!(text, "[{},{},{path}]", edge.to, edge.fact);
+            text.push('[');
+            json::write_usize(edge.to, &mut text);
+            text.push(',');
+            json::write_usize(edge.fact, &mut text);
+            text.push(',');
+            json::write_usize(path, &mut text);
+            text.push(']');
         }
         text.push(']');
     }
@@ -198,7 +208,7 @@ fn numbers(text: &mut String, items: impl Iterator<Item = usize>) {
         if index > 0 {
             text.push(',');
         }
-        let _ = write!(text, "{item}");
+        json::write_usize(item, text);
     }
 }
 
@@ -230,20 +240,18 @@ fn text(scope: &Scope, lists: &Lists, items: Option<&ItemScope>) -> String {
         if index > 0 {
             text.push(',');
         }
-        let _ = write!(
-            text,
-            r#"{{"fact":{},"unit":{},"owners":["#,
-            seen.position, seen.unit
-        );
+        text.push_str(r#"{"fact":"#);
+        json::write_usize(seen.position, &mut text);
+        text.push_str(r#","unit":"#);
+        json::write_usize(seen.unit, &mut text);
+        text.push_str(r#","owners":["#);
         hits.fill(None);
         for (number, (path, owner)) in scope.owners(&seen).enumerate() {
             if number > 0 {
                 text.push(',');
             }
             match owner {
-                Some(owner) => {
-                    let _ = write!(text, "{owner}");
-                }
+                Some(owner) => json::write_usize(owner, &mut text),
                 None => text.push_str("null"),
             }
             for (hit, targets) in hits.iter_mut().zip(&lists.targets) {
@@ -260,9 +268,7 @@ fn text(scope: &Scope, lists: &Lists, items: Option<&ItemScope>) -> String {
                     text.push(',');
                 }
                 match hit {
-                    Some(hit) => {
-                        let _ = write!(text, "{hit}");
-                    }
+                    Some(hit) => json::write_usize(*hit, &mut text),
                     None => text.push_str("null"),
                 }
             }

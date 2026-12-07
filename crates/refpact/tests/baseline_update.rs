@@ -40,6 +40,37 @@ fn the_environment_variables_make_the_checks_write_their_files() {
         2
     );
     leaf.check_with_baseline(&planted, &baseline);
+    baseline.check_known_rules([leaf.name()]);
+
+    // Orphaned entries from renamed or removed rules are reported and pruned on update.
+    let orphan = baseline.verify_known_rules(["other rule"]).unwrap_err();
+    assert!(matches!(orphan, Failure::StaleBaseline { ref rule, .. } if rule == leaf.name()));
+    std::env::set_var("REFPACT_BASELINE", "update");
+    baseline.check_known_rules(["other rule"]);
+    std::env::remove_var("REFPACT_BASELINE");
+    let pruned = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        pruned.lines().filter(|line| !line.starts_with('#')).count(),
+        0
+    );
+    baseline.check_known_rules(["other rule"]);
+
+    // Concurrent baseline updates across threads keep every rule's entries intact.
+    let second = rule("leaf does not use strict")
+        .modules(any_of(["crate::rings::leaf"]))
+        .must_not_use(any_of(["crate::rings::strict"]));
+    std::thread::scope(|scope| {
+        let b1 = baseline.clone();
+        let b2 = baseline.clone();
+        let p = &planted;
+        let r1 = &leaf;
+        let r2 = &second;
+        scope.spawn(move || r1.write_baseline(p, &b1).unwrap());
+        scope.spawn(move || r2.write_baseline(p, &b2).unwrap());
+    });
+    leaf.check_with_baseline(&planted, &baseline);
+    second.check_with_baseline(&planted, &baseline);
+    baseline.check_known_rules([leaf.name(), second.name()]);
     // A diagram file is checked against the diagram of the rule, and written on request.
     let dir = std::env::temp_dir().join(format!("refpact-{}-diagrams", std::process::id()));
     let _removed = Removed(dir.clone());

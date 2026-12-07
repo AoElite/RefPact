@@ -25,13 +25,13 @@ TypeScript 7.0 also removed options that older projects use. `baseUrl` gives
 give `error TS5108`. `paths` works without `baseUrl`, relative to the tsconfig file.
 
 refpact reads a project with the `typescript` package that the project has installed, because
-that is the only way to resolve imports exactly as the project's compiler does. It needs
-TypeScript 6 or 7. `compiler.ts` in `packages/refpact/src/frontend` reads the version of the
+that is the only way to resolve imports exactly as the project's compiler does. It supports
+TypeScript 5, 6 and 7. `compiler.ts` in `packages/refpact/src/frontend` reads the version of the
 installed package, loads the backend for it, and fails for any other major version:
 
 - **TypeScript 7:** `native.ts` uses the client of the package, which runs the native
   compiler as a child process.
-- **TypeScript 6:** `classic.ts` runs the compiler in the process of the test, through the
+- **TypeScript 5 and 6:** `classic.ts` runs the compiler in the process of the test, through the
   stable API of the package.
 
 Rules, options and reports are the same with both. `compilerVersion` is exported and names
@@ -45,12 +45,12 @@ the compiler that was loaded.
 | `typescript@6.0.3` | `pnpm --filter @aoelite/refpact-ts test:ts6` | All tests pass. The mutations are not run with it. |
 | `typescript@7.1.0-beta` | `pnpm --filter @aoelite/refpact-ts test:ts71` | All tests pass. Not a target: it is a beta, its final API can differ, and its calls go through three hand-written interfaces that only the tests check. |
 
-The peer dependency is `typescript >=6.0.3 <7.2.0`.
+The peer dependency is `typescript >=5.0.0 <7.2.0`.
 
 **`baseUrl`.** With TypeScript 7, `loadProject` fails for a tsconfig that sets `baseUrl`. The
 native compiler loads such a project but does not resolve with `baseUrl`, so these imports
 would be read as packages and rules on the files would pass without a check. With
-TypeScript 6, an import that the compiler finds below `baseUrl` leads to its file.
+TypeScript 5 and 6, an import that the compiler finds below `baseUrl` leads to its file.
 
 ## Quick start
 
@@ -118,7 +118,7 @@ project. The rules are fast after that.
   file in its own process or worker, so each file that calls `loadProject` loads the
   project again.
 
-- **A second load in one process is faster with TypeScript 6.** Its compiler runs in the
+- **A second load in one process is faster with TypeScript 5 and 6.** Its compiler runs in the
   process of the test, and the files of the installed packages, which are most files of a
   program, are parsed once for the loads that have the same compiler options. A file of a
   package that changes is read again.
@@ -169,6 +169,7 @@ rule(name)
   | .mustBeAcyclic()                   the files form no import cycle
   | .mustBeAcyclicBetween(SLICES)      the slices of files form no import cycle
   | .mustBeIndependentBetween(SLICES)  no slice imports another slice
+  | .mustOnlyBeEnteredThrough(SLICES, ENTRIES)  external code enters slices via entries only
   | .mustBeImported()                  another file imports each file
   | .mustNotReach(TARGETS)             no chain of imports leads to these
   | .mustBeReachableFrom(ROOTS)        a chain of imports leads from the roots to each file
@@ -179,8 +180,12 @@ rule(name)
   | .mustNotExceedLines(LINES)         no file has more lines than this
     .ignoringTypeImports()             optional filters
     .onlyKinds(..) | .ignoringKinds(..)   ignoringKinds("global") leaves out the globals
+    .ignoringCandidates()              leave out unproved candidate imports
+    .exceptInTestCode()                leave out test files (with `testFiles`)
+    .exceptInClientCode() | .exceptInServerCode()   leave out `"use client"` / `"use server"` files (with `directives: true`)
     .ignoringImport(FROM, TO)          one known import that the rule allows
     .because(REASON)                   why the rule exists, printed with its violations
+    .asWarning()                       report violations without failing
     .check(project)                    throws ArchitectureError with a report
   | .verify(project)                   Failure | undefined
   | .evaluate(project)                 { ok: true, violations } | { ok: false, errors }
@@ -193,12 +198,19 @@ onionArchitecture(name)                the domain at the centre, adapters outsid
 
 rule(name)
     .items(SELECTION)                  the items that these files declare
-    .named(..) .ofKind(..) .withVisibility(..)
-    .extending(TARGETS) .implementing(TARGETS) .decoratedWith(TARGETS)
+    .named(..) .exceptNamed(..) .ofKind(..) .withVisibility(..) .exported()
+    .withModifier(..) .withoutModifier(..)
+    .extending(TARGETS) .notExtending(TARGETS)
+    .implementing(TARGETS) .notImplementing(TARGETS)
+    .decoratedWith(TARGETS) .notDecoratedWith(TARGETS)
+    .assignableTo(TARGETS) .returning(TARGETS) .taking(TARGETS) .ofType(TARGETS)
     .mustNotExist()                    optional filters, then one demand
   | .mustResideIn(FILES)
   | .mustBeNamed(..)
   | .mustExtend(TARGETS) | .mustImplement(TARGETS) | .mustBeDecoratedWith(TARGETS)
+  | .mustBeAssignableTo(TARGETS)
+  | .mustHaveModifier(..) | .mustHaveVisibility(..)
+  | .mustBeExported()
   | .mustNotExceedLines(LINES)         no item has more lines than this
   | .mustNotImport(TARGETS)            the code of the items imports none of these
   | .mustOnlyImport(TARGETS)           the code of the items imports only these
@@ -275,16 +287,19 @@ rule("the ui does not import the database")
   does no harm at run time; `ignoringTypeImports()` leaves those edges out. An import through
   a barrel file gives two edges: one to the barrel, and one to the file that declares the
   name, also when the rule does not select the barrel.
-- **Workspaces.** Give `loadProject` the tsconfig file of each package and the root of the
-  workspace: `loadProject(["packages/a/tsconfig.json", "packages/b/tsconfig.json"], { root: "." })`.
-  The files of all packages are then units. An import of a package of the workspace that
-  resolves to a source file under the root is an import of that file, so a rule can name the
-  package (`pkg("@shop/core")`) or its files (`"packages/core/**"`). With
-  `mustBeAcyclicBetween(anyOf("packages/*"))`, each package is a slice. The list of packages
-  is not read from `pnpm-workspace.yaml` or `package.json`; the test names the tsconfig files.
+- **Workspaces.** Either pass the tsconfig files explicitly to `loadProject` with `root`:
+  `loadProject(["packages/a/tsconfig.json", "packages/b/tsconfig.json"], { root: "." })`, or
+  call `loadWorkspace(".")` to discover member projects automatically from `pnpm-workspace.yaml`
+  or the `"workspaces"` field of `package.json`. The files of all packages are then units. An
+  import of a package of the workspace that resolves to a source file under the root is an import
+  of that file, so a rule can name the package (`pkg("@shop/core")`) or its files
+  (`"packages/core/**"`). With `mustBeAcyclicBetween(anyOf("packages/*"))`, each package is a
+  slice.
 - **Baselines.** `REFPACT_BASELINE=update` works as in Rust, and `rule.writeBaseline(project,
-  baseline)` writes without it. Test files that run in separate processes must not share one
-  baseline file while it is written: use one file for each test file.
+  baseline)` writes without it. Multiple rules and parallel test workers can share one baseline
+  file safely (writes use cross-process file locks and unique temporary files). Use
+  `baseline.checkKnownRules(names)` (or `verifyKnownRules`) to fail on orphaned entries of
+  removed or renamed rules, and prune them under `REFPACT_BASELINE=update`.
 
 ## Layers, slices, unused files and chains in TypeScript
 
@@ -314,7 +329,8 @@ rule("the ui does not reach the file system")
 
 - **Layers.** A layer takes one or more file patterns. Layers and an onion architecture have
   every filter of a rule: `ignoringTypeImports()`, `onlyKinds(..)`, `ignoringKinds(..)`,
-  `ignoringCandidates()`, `ignoringImport(..)`, `because(..)` and `asWarning()`. A filter
+  `ignoringCandidates()`, `exceptInTestCode()`, `exceptInClientCode()`, `exceptInServerCode()`,
+  `ignoringImport(..)`, `because(..)` and `asWarning()`. A filter
   applies to all layers and to their diagram, and `rules()` gives the rules as values. The
   options are `strict()`,
   `mayOnlyImport(layer, ...layers)`, `mayOnlyBeImportedBy(layer, ...layers)` and
@@ -745,10 +761,6 @@ file is in the first layer that matches it, and a file in no layer is not drawn.
 const text = layers("the layers").layer("ui", "src/ui/**").layer("db", "src/db/**").diagram(app);
 ```
 
-Rules about what the code of an item imports, and about the members of classes, are Rust
-only: the TypeScript front end records imports at the top of a file, not the uses of names
-inside the items.
-
 ## Rules of your own in TypeScript
 
 `mustSatisfy` takes a check of your own, as in [Rust](rust.md#rules-of-your-own): a function
@@ -774,7 +786,7 @@ rule("a file imports at most ten files")
 | `subjects` | the files that the rule selects |
 | `imports` | the imports that the rule sees, of all files, in the order of the facts. Each has `fact`, `reference`, `file`, `subject` (whether the rule selects the file), `paths` and `owners`, the file of each path or `undefined` for a package. |
 | `markers`, `declarations` | the markers and the declarations of the selected files that the rule sees |
-| `fileGraph()`, `subjectGraph()` | the graph of all files, and the graph of the selected files only: `unit_graph()` and `subject_graph(None)` of a [Rust check](rust.md#graphs-in-a-check). `edgesOf(file)` are the files that a file imports, `chain(from, isEnd)` is a shortest chain of imports to the nearest file that is an end, and `tangles()` are the groups of files that all reach each other, each with its `members` and a shortest `cycle`. The tangles of `subjectGraph()` are the cycles that `mustBeAcyclic` reports. A check in TypeScript has no graph of slices |
+| `fileGraph()`, `subjectGraph()` | the graph of all files, and the graph of the selected files only: `unit_graph()` and `subject_graph(None)` of a [Rust check](rust.md#graphs-in-a-check). `edgesOf(file)` are the files that a file imports, `incomingOf(file)` are the files that import it, `chain(from, isEnd)` is a shortest chain of imports to the nearest file that is an end, and `tangles()` are the groups of files that all reach each other, each with its `members` and a shortest `cycle`. The tangles of `subjectGraph()` are the cycles that `mustBeAcyclic` reports. A check in TypeScript has no graph of slices |
 | `matched(name)` | the files that a list of file patterns of the check matches |
 | `violationAt(fact, message, key?)`, `violationOfItem(item, message, key?)`, `violationOfFile(file, message, key?)` | a violation at the place of a fact or of an item, or about a file as a whole |
 
@@ -846,7 +858,8 @@ rule("the database is imported for its types only, outside the tests")
 ### Items in a check
 
 `items(..)` takes a check as well. The filters of the rule select the items, and the check
-gets them as `scope.items`, with all that the scope of a rule about files has.
+gets them as `scope.items` (and the references inside them as `scope.itemImports` when loaded
+with `resolveUses: true`), with all that the scope of a rule about files has.
 
 ```ts
 rule("a subclass is exported")
@@ -1119,8 +1132,8 @@ The compiler resolves every import with the options of the project that owns the
   versions that were run are listed there. A new minor version of TypeScript 7 can break
   `native.ts`. The native compiler also stops with a panic when it is asked for the target of a
   symbol that is not an alias, in 7.0.2 and in 7.1.0-beta; `native.ts` checks the flag first.
-- **TypeScript 5 and older are not supported.** `loadProject` fails when the installed
-  `typescript` is not version 6 or 7.
+- **TypeScript 4 and older are not supported.** `loadProject` fails when the installed
+  `typescript` is not version 5, 6 or 7.
 - **`baseUrl` is an error with TypeScript 7,** which removed it. It is not a silent miss.
 - **A specifier that the code computes** is followed as far as the file says what it is; see
   [computed specifiers](#computed-specifiers). Triple-slash references and
@@ -1155,7 +1168,31 @@ The compiler resolves every import with the options of the project that owns the
   under another name has that other name.
 - **Files outside the root are not units.** A file that two projects have is analysed once,
   with the options of the first project.
-- **No tags for test code.** Leave test files out by path: `allExcept("**/*.test.ts")`.
+- **Test-file tagging is opt-in.** Pass `testFiles: true` (or custom globs) to `loadProject` /
+  `loadWorkspace` / `loadProjectFromMemory` to tag test files with `TAG_TEST` and leave them out
+  with `exceptInTestCode()`, or leave them out by path with `allExcept("**/*.test.ts")`.
+- **Stylesheet boundaries are opt-in.** Pass `styles: true` to include `.css`, `.scss`, `.sass`,
+  `.less`, `.pcss`, and `.styl` files as units, resolve imports of them from TypeScript/JavaScript
+  (including CSS Modules with ambient `*.module.css` declarations, `paths` aliases, and `?inline`
+  queries), and follow `@import`, `@use`, and `@forward` references between stylesheets and npm
+  packages (plus `<style>` blocks and `<style src="...">` inside `.svelte`, `.vue`, and `.astro`
+  files when `components` is also enabled).
+- **Client and server directives are opt-in.** Pass `directives: true` to tag files with a leading
+  `"use client"` or `"use server"` directive with `TAG_USE_CLIENT` / `TAG_USE_SERVER` and populate
+  `project.clientFiles` and `project.serverFiles`. Combine `anyOf(...project.clientFiles)` with
+  `exceptInServerCode()` / `exceptInClientCode()` to check React Server Component boundaries across
+  Server Action RPC hops.
+- **In-memory and workspace loading.** Use `loadProjectFromMemory(files, options)` to test
+  custom rules without creating files on disk, and `loadWorkspace(dir, options)` to discover
+  monorepo projects automatically from `pnpm-workspace.yaml` or `package.json` `"workspaces"`.
+- **Package-level exports.** `items(..).exported()` and `mustBeExported()` check reachability
+  from public entry points (resolved from `entryPoints`, `package.json` `exports`/`main`, or
+  `src/index.*`/`index.*`), distinct from per-file `withVisibility("exported")`.
+- **Slice encapsulation, negated item filters, incoming edges, and orphan baseline checks** work
+  as in Rust: `mustOnlyBeEnteredThrough(slices, entries)`, `exceptNamed`, `withoutModifier`,
+  `notExtending`, `notImplementing`, `notDecoratedWith`, `mustHaveVisibility`,
+  `graph.incomingOf(file)`, and `baseline.checkKnownRules(names)` (with cross-process locking
+  for parallel test workers).
 - **With TypeScript 7, the compiler runs as a child process** that the client talks to with
   blocking calls. This works in Vitest workers and in Node. It needs a platform that has a
   native TypeScript binary.

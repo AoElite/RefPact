@@ -14,7 +14,12 @@ fn check(fixture: &str) {
         "{}/../../fixtures/rust/{fixture}/Cargo.toml",
         env!("CARGO_MANIFEST_DIR")
     );
-    let target = format!("{}/../../target/fixtures", env!("CARGO_MANIFEST_DIR"));
+    // Each fixture gets its own target directory so parallel `cargo check` runs do not contend
+    // on one `.cargo-lock`.
+    let target = format!(
+        "{}/../../target/fixtures/{fixture}",
+        env!("CARGO_MANIFEST_DIR")
+    );
     let mut child = Command::new(env!("CARGO"))
         .args([
             "check",
@@ -38,10 +43,14 @@ fn check(fixture: &str) {
         text
     });
     let end = Instant::now() + LIMIT;
+    let mut pause = Duration::from_millis(1);
     let status = loop {
         match child.try_wait().expect("cargo is waited for") {
             Some(status) => break Some(status),
-            None if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            None if Instant::now() < end => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(50));
+            }
             None => {
                 let _ = child.kill();
                 let _ = child.wait();

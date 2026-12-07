@@ -5008,3 +5008,189 @@ rule `r` cannot be checked:
   the layer pattern list is empty
   layer pattern `crate::nothing` matches nothing in the analysed code
 ```
+
+## 26-entered-through.json
+
+`must_only_be_entered_through`: code outside a slice may only refer to it through one of its entry units.
+
+Paths are printed with the separator `/`.
+
+| # | unit | place | fact | tags |
+|---|---|---|---|---|
+| 1 | `features/cart/index.ts` | `features/cart/index.ts:1:1` | import `features/cart/internal/calc.ts/#total` |  |
+| 2 | `app/main.ts` | `app/main.ts:1:1` | import `features/cart/index.ts/#total`, also `features/cart/internal/calc.ts/#total` |  |
+| 3 | `app/main.ts` | `app/main.ts:2:1` | import `features/cart/internal/calc.ts/#secret` |  |
+| 4 | `features/pay/internal/card.ts` | `features/pay/internal/card.ts:1:1` | import `features/pay/index.ts/#pay` |  |
+| 5 | `features/pay/internal/card.ts` | `features/pay/internal/card.ts:2:1` | import `features/cart/index.ts/#total`, also `features/cart/internal/calc.ts/#total` |  |
+| 6 | `features/pay/internal/card.ts` | `features/pay/internal/card.ts:3:1` | import-type `features/cart/internal/calc.ts/#secret` | `test` |
+
+### deep imports from outside a slice fail, while entry barrel and intra-slice imports pass
+
+```json
+{"must_only_be_entered_through":{"entries":["features/*/index.ts"],"slices":["features/*"]},"name":"encapsulate features","subjects":{"any_of":["features/**"]}}
+```
+
+Result:
+
+```text
+rule `encapsulate features` is violated in 2 place(s):
+  app/main.ts:2:1: [encapsulate features] app/main.ts uses features/cart/internal/calc.ts/#secret (import)
+  features/pay/internal/card.ts:3:1: [encapsulate features] features/pay/internal/card.ts uses features/cart/internal/calc.ts/#secret (import-type)
+```
+
+### ignored tags and kind filters apply
+
+```json
+{"ignore_tags":["test"],"must_only_be_entered_through":{"entries":["features/*/index.ts"],"slices":["features/*"]},"name":"encapsulate features","subjects":{"any_of":["features/**"]}}
+```
+
+Result:
+
+```text
+rule `encapsulate features` is violated in 1 place(s):
+  app/main.ts:2:1: [encapsulate features] app/main.ts uses features/cart/internal/calc.ts/#secret (import)
+```
+
+### empty entries list is an error
+
+```json
+{"must_only_be_entered_through":{"entries":[],"slices":["features/*"]},"name":"r","subjects":{"any_of":["features/**"]}}
+```
+
+Result:
+
+```text
+rule `r` cannot be checked:
+  the entry pattern list is empty
+```
+
+### entry pattern that matches nothing is an error
+
+```json
+{"must_only_be_entered_through":{"entries":["features/*/public.ts"],"slices":["features/*"]},"name":"r","subjects":{"any_of":["features/**"]}}
+```
+
+Result:
+
+```text
+rule `r` cannot be checked:
+  entry pattern `features/*/public.ts` matches nothing in the analysed code
+```
+
+### when every unit in every slice is an entry, the rule cannot fail
+
+```json
+{"must_only_be_entered_through":{"entries":["features/*/index.ts"],"slices":["features/*"]},"name":"r","subjects":{"any_of":["features/*/index.ts"]}}
+```
+
+Result:
+
+```text
+rule `r` cannot be checked:
+  the subjects select no unit that the rule can check
+```
+
+## 27-item-negation.json
+
+Negated item filters (`except_named`, `without_modifiers`, `without_related`) and `have_visibility` demand.
+
+Paths are printed with the separator `::`.
+
+| # | unit | place | fact | tags |
+|---|---|---|---|---|
+
+| # | item | unit | place | end line | kind | visibility | relations | modifiers | tags |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | `crate::api::serve` | `crate::api` | `src/api.rs:1:1` |  | `fn` | `pub` |  | `documented` |  |
+| 2 | `crate::api::internal_hook` | `crate::api` | `src/api.rs:5:1` |  | `fn` | `pub` |  | `hidden` |  |
+| 3 | `crate::domain::Order` | `crate::domain` | `src/domain.rs:1:1` |  | `struct` | `pub` | derives `std::fmt::Debug` |  |  |
+| 4 | `crate::domain::OrderError` | `crate::domain` | `src/domain.rs:5:1` |  | `struct` | `pub` | attribute `non_exhaustive` |  |  |
+| 5 | `crate::domain::Order::id` | `crate::domain` | `src/domain.rs:2:1` |  | `field` | `pub` |  |  |  |
+
+### without_modifiers leaves out hidden items when demanding documentation
+
+```json
+{"items":{"must":{"have_modifier":["documented"]},"visibilities":["pub"],"without_modifiers":["hidden"]},"name":"r","subjects":{"any_of":["crate::api"]}}
+```
+
+Result:
+
+```text
+No violation.
+```
+
+### except_named excludes matching item names
+
+```json
+{"items":{"except_named":["*Error"],"kinds":["struct"],"must":{"have":{"any_of":["std::fmt::Debug"],"relation":"derives"}}},"name":"r","subjects":{"any_of":["crate::domain"]}}
+```
+
+Result:
+
+```text
+No violation.
+```
+
+### without_related excludes items with a matching relation
+
+```json
+{"items":{"kinds":["struct"],"must":{"have":{"any_of":["std::fmt::Debug"],"relation":"derives"}},"without_related":[{"any_of":["non_exhaustive"],"relation":"attribute"}]},"name":"r","subjects":{"any_of":["crate::domain"]}}
+```
+
+Result:
+
+```text
+No violation.
+```
+
+### have_visibility demands one of the listed visibilities
+
+```json
+{"items":{"kinds":["field"],"must":{"have_visibility":["private"]}},"name":"r","subjects":{"any_of":["crate::domain"]}}
+```
+
+Result:
+
+```text
+rule `r` is violated in 1 place(s):
+  src/domain.rs:2:1: [r] crate::domain declares field crate::domain::Order::id
+```
+
+### an excluded name that matches nothing is an error
+
+```json
+{"items":{"except_named":["*Missing"],"must":"not_exist"},"name":"r","subjects":{"all":true}}
+```
+
+Result:
+
+```text
+rule `r` cannot be checked:
+  name exception `*Missing` matches nothing in the analysed code
+```
+
+### an unknown excluded modifier is an error
+
+```json
+{"items":{"must":"not_exist","without_modifiers":["ghost"]},"name":"r","subjects":{"all":true}}
+```
+
+Result:
+
+```text
+rule `r` cannot be checked:
+  excluded modifier `ghost` is not known to this front end
+```
+
+### an unknown required visibility is an error
+
+```json
+{"items":{"must":{"have_visibility":["internal"]}},"name":"r","subjects":{"all":true}}
+```
+
+Result:
+
+```text
+rule `r` cannot be checked:
+  required visibility `internal` is not known to this front end
+```

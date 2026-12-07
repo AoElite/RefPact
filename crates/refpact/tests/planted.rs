@@ -6,14 +6,11 @@
 //! file, line, kind and path. A form that the library stops detecting fails that test, and
 //! its message names the missing violations.
 
-use std::sync::LazyLock;
-
 use refpact::{any_of, rule, Crate, Detail, Kind, Rule, Violation};
 
-const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/rust/planted");
+use crate::fixtures::PLANTED;
 
-static PLANTED: LazyLock<Crate> =
-    LazyLock::new(|| Crate::options(FIXTURE).resolving_members().load().unwrap());
+const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/rust/planted");
 
 /// The targets that the planted fixture uses on purpose.
 const FORBIDDEN: [&str; 15] = [

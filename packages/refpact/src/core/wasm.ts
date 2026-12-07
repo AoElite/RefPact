@@ -69,18 +69,29 @@ export function currentGeneration(): number {
   return generation;
 }
 
+const NON_ASCII = /[^\x00-\x7f]/;
+
 /**
  * Sends one request and returns the answer as JSON text. Throws when the core finds the
  * request not valid, which is a bug of this package and not of the rule.
  */
 export function call(request: string): string {
   const exports = instance();
-  const bytes = encoder.encode(request);
-  const address = exports.refpact_alloc(bytes.length);
-  new Uint8Array(exports.memory.buffer, address, bytes.length).set(bytes);
+  let address: number;
+  let length: number;
+  if (!NON_ASCII.test(request)) {
+    length = request.length;
+    address = exports.refpact_alloc(length);
+    encoder.encodeInto(request, new Uint8Array(exports.memory.buffer, address, length));
+  } else {
+    const bytes = encoder.encode(request);
+    length = bytes.length;
+    address = exports.refpact_alloc(length);
+    new Uint8Array(exports.memory.buffer, address, length).set(bytes);
+  }
   let status: number;
   try {
-    status = exports.refpact_call(address, bytes.length);
+    status = exports.refpact_call(address, length);
   } catch (error) {
     // A trap leaves the instance in an unknown state. The next call starts a new one.
     core = undefined;

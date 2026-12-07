@@ -16,7 +16,7 @@ rule("the domain does not use storage")
   TypeScript project needs only the npm package. Neither needs the toolchain of the other.
 - **A rule that cannot fail is an error.** A misspelled path fails the test. It does not pass.
 - **Rust:** runs under `cargo test` on stable Rust. It needs no compiler plugin.
-- **TypeScript 6 and 7:** runs under Vitest or `node --test`. The compiler of your project resolves each import. A JavaScript project is read through its `jsconfig.json`, or with default options when it has no config.
+- **TypeScript 5, 6 and 7:** runs under Vitest or `node --test`. The compiler of your project resolves each import. A JavaScript project is read through its `jsconfig.json`, or with default options when it has no config.
 
 ## Contents
 
@@ -67,7 +67,7 @@ module and all modules below it.
 
 ## TypeScript quick start
 
-Add the package as a dev dependency, beside TypeScript 6 or 7 and a test runner:
+Add the package as a dev dependency, beside TypeScript 5, 6 or 7 and a test runner:
 
 ```sh
 pnpm add --save-dev @aoelite/refpact-ts
@@ -108,8 +108,9 @@ The report shows that refpact follows a name through a barrel file to the file t
 | Each module is in a layer; strict layers; layers that may use some layers only | `layers` options | `layers` options |
 | Only some modules may use a module | `must_only_be_used_by` | `mustOnlyBeImportedBy` |
 | Allow one known use in a rule | `ignoring_use` | `ignoringImport` |
-| Where items live, how they are named, what they implement or derive | `items(..)` | `items(..)` |
-| Features do not use each other | `must_be_independent_between` | `mustBeIndependentBetween` |
+| Where items live, how they are named, what they implement, extend, derive, or exclude | `items(..)` (incl. `except_named`, `without_modifier`, `not_implementing`, `must_have_visibility`) | `items(..)` (incl. `exceptNamed`, `withoutModifier`, `notImplementing`, `mustHaveVisibility`) |
+| Items reachable from public package entry points | `items(..).exported()`, `must_be_exported` | `items(..).exported()`, `mustBeExported` |
+| Features do not use each other, or are entered only through public entry points | `must_be_independent_between`, `must_only_be_entered_through` | `mustBeIndependentBetween`, `mustOnlyBeEnteredThrough` |
 | No dependency cycles | `must_be_acyclic` | `mustBeAcyclic` |
 | No chain of dependencies leads to a path | `must_not_reach` | `mustNotReach` |
 | No unused code | `must_be_used` | `mustBeImported` |
@@ -127,6 +128,11 @@ The report shows that refpact follows a name through a barrel file to the file t
 | Metrics: how many modules use a module, and its instability | a [rule of your own](docs/rust.md#metrics-in-a-check) | a [rule of your own](docs/typescript.md#metrics-in-a-check) |
 | Specifiers that the code computes: `` import(`./locales/${name}.ts`) `` | | candidates, and `mustNotContain("computed-import")` |
 | `.svelte`, `.vue` and `.astro` files | | `components` |
+| Stylesheets and CSS Modules (`.css`, `.scss`, `.less`, `<style>` blocks) | | `styles` |
+| `"use client"` and `"use server"` RSC boundaries | | `directives`, `exceptInClientCode`, `exceptInServerCode` |
+| Leave out test code, or include extra Cargo targets | `except_in_test_code`, `including_tests` / `examples` / `benches` / `build_script` | `testFiles`, `exceptInTestCode` |
+| Load a whole workspace automatically or from memory | `Workspace::load`, `Crate::from_memory` | `loadWorkspace`, `loadProjectFromMemory` |
+| Detect and prune orphaned baseline entries | `Baseline::check_known_rules` | `Baseline.checkKnownRules` |
 | A call through a trait or an interface also counts for each implementation | `following_implementations` | `followImplementations` |
 | Fields and methods: visibility, parameter, return and field types | `items(..).of_kind([Field, Method])` | `items(..).ofKind("field", "method")` |
 | The types that a function takes or returns, or that a field or a variable has | `items(..).returning`, `taking`, `of_type` | `items(..).returning`, `taking`, `ofType` |
@@ -311,9 +317,10 @@ TypeScript has the same function: `.checkWithBaseline(app, baseline("architectur
 | [Conformance cases](conformance/CASES.md) | Each rule on example input, with the report that it gives |
 
 > [!IMPORTANT]
-> refpact reads source code and does not run the Rust compiler. It does not see code that a
-> macro produces, and it resolves method calls only when you ask for it, with rust-analyzer. The TypeScript 7 backend uses a
-> compiler API that TypeScript calls unstable. Read the limits in the
+> refpact reads source code and does not run the Rust compiler. It sees macro expansions and
+> resolves method calls only when you ask for them (`expanding_macros`, `resolving_members`),
+> with rust-analyzer. The TypeScript 7 backend uses a compiler API that TypeScript calls
+> unstable. Read the limits in the
 > [Rust guide](docs/rust.md#limits-of-the-rust-analysis) and the
 > [TypeScript guide](docs/typescript.md#limits-of-the-typescript-analysis) before you rely on a rule.
 

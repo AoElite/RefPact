@@ -149,11 +149,21 @@ pub enum Role {
     Layer,
     /// The name of a property of a reference.
     Property,
+    /// A pattern of the entry units of a slice.
+    Entry,
+    /// A glob that excludes items by name.
+    NameException,
+    /// A modifier that excludes items.
+    ExcludedModifier,
+    /// A pattern that excludes items by a relation.
+    ExcludedRelated,
+    /// A visibility that items must have.
+    RequiredVisibility,
 }
 
 impl Role {
     /// Every role.
-    pub(crate) const ALL: [Role; 27] = [
+    pub(crate) const ALL: [Role; 32] = [
         Role::Unit,
         Role::Subject,
         Role::SubjectException,
@@ -181,6 +191,11 @@ impl Role {
         Role::RequiredModifier,
         Role::Layer,
         Role::Property,
+        Role::Entry,
+        Role::NameException,
+        Role::ExcludedModifier,
+        Role::ExcludedRelated,
+        Role::RequiredVisibility,
     ];
 
     /// The role as the specification writes it.
@@ -213,6 +228,11 @@ impl Role {
             Role::RequiredModifier => "required-modifier",
             Role::Layer => "layer",
             Role::Property => "property",
+            Role::Entry => "entry",
+            Role::NameException => "name-exception",
+            Role::ExcludedModifier => "excluded-modifier",
+            Role::ExcludedRelated => "excluded-related",
+            Role::RequiredVisibility => "required-visibility",
         }
     }
 }

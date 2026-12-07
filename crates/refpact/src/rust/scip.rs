@@ -10,24 +10,34 @@ use std::collections::{HashMap, HashSet};
 /// A place in the source: the file, the line and the column, both counted from 1.
 pub(crate) type Place = (String, u32, u32);
 
+/// A borrowed place in the source: the file, the line and the column, both counted from 1.
+pub(crate) type PlaceRef<'a> = (&'a str, u32, u32);
+
+/// A compact place in the source: interned file index, line and column, both counted from 1.
+type Key = (u32, u32, u32);
+
 /// What an index says about a project.
 #[derive(Debug, Default)]
 pub(crate) struct Index {
+    /// The files, each one time.
+    files: Vec<String>,
+    /// Lookup from file path to its index in `files`.
+    file_ids: HashMap<String, u32>,
     /// The symbols, each one time.
     symbols: Vec<String>,
     /// For each place where the code refers to a symbol: the symbol.
-    references: HashMap<Place, usize>,
+    references: HashMap<Key, usize>,
     /// For each symbol that the indexed code defines: the place of its name.
-    definitions: HashMap<usize, Place>,
+    definitions: HashMap<usize, Key>,
     /// The places where the code names something that has no path, such as a local variable.
-    locals: HashSet<Place>,
+    locals: HashSet<Key>,
 }
 
 impl Index {
     /// Reads an index. Each file is named relative to the directory that was indexed.
     pub fn read(bytes: &[u8]) -> Result<Index, String> {
         let mut index = Index::default();
-        let mut numbers: HashMap<String, usize> = HashMap::new();
+        let mut numbers: HashMap<&str, usize> = HashMap::new();
         let mut documents = 0;
         for field in Fields::new(bytes) {
             let (number, value) = field?;
@@ -43,10 +53,10 @@ impl Index {
         Ok(index)
     }
 
-    fn document(
+    fn document<'a>(
         &mut self,
-        bytes: &[u8],
-        numbers: &mut HashMap<String, usize>,
+        bytes: &'a [u8],
+        numbers: &mut HashMap<&'a str, usize>,
     ) -> Result<(), String> {
         let mut path = "";
         let mut occurrences = Vec::new();
@@ -59,6 +69,15 @@ impl Index {
                 _ => {}
             }
         }
+        let file_id = match self.file_ids.get(path) {
+            Some(&id) => id,
+            None => {
+                let id = self.files.len() as u32;
+                self.files.push(path.to_owned());
+                self.file_ids.insert(path.to_owned(), id);
+                id
+            }
+        };
         for occurrence in occurrences {
             let mut range = None;
             let mut symbol = "";
@@ -86,57 +105,76 @@ impl Index {
             if symbol.is_empty() {
                 continue;
             }
+            let key = (file_id, line as u32 + 1, column as u32 + 1);
             // A local variable has no path.
             if symbol.starts_with("local ") {
-                let place = (path.to_owned(), line as u32 + 1, column as u32 + 1);
-                self.locals.insert(place);
+                self.locals.insert(key);
                 continue;
             }
             let number = match numbers.get(symbol) {
                 Some(number) => *number,
                 None => {
+                    let id = self.symbols.len();
                     self.symbols.push(symbol.to_owned());
-                    numbers.insert(symbol.to_owned(), self.symbols.len() - 1);
-                    self.symbols.len() - 1
+                    numbers.insert(symbol, id);
+                    id
                 }
             };
-            let place = (path.to_owned(), line as u32 + 1, column as u32 + 1);
             // The first bit of the roles says that the occurrence is the definition.
             if roles & 1 == 1 {
-                self.definitions.insert(number, place);
+                self.definitions.insert(number, key);
             } else {
-                self.references.insert(place, number);
+                self.references.insert(key, number);
             }
         }
         Ok(())
     }
 
+    fn unpack(&self, (file_id, line, column): Key) -> PlaceRef<'_> {
+        (self.files[file_id as usize].as_str(), line, column)
+    }
+
+    /// The interned identifier of a file in the index, if the index has that file.
+    pub fn file_id(&self, file: &str) -> Option<u32> {
+        self.file_ids.get(file).copied()
+    }
+
     /// The symbols that the indexed code defines, each with the place of its name: those that
     /// [`Symbol`] reads, and the types and traits.
-    pub fn definitions(&self) -> impl Iterator<Item = (Symbol<'_>, &Place)> + '_ {
-        self.definitions.iter().filter_map(|(number, place)| {
-            Symbol::parse_definition(&self.symbols[*number]).map(|symbol| (symbol, place))
+    pub fn definitions(&self) -> impl Iterator<Item = (Symbol<'_>, PlaceRef<'_>)> + '_ {
+        self.definitions.iter().filter_map(|(number, key)| {
+            Symbol::parse_definition(&self.symbols[*number])
+                .map(|symbol| (symbol, self.unpack(*key)))
         })
     }
 
     /// Whether the code at a place names something that has no path, such as a local
     /// variable or a parameter.
-    pub fn is_local(&self, place: &Place) -> bool {
-        self.locals.contains(place)
+    pub fn is_local_id(&self, file_id: u32, line: u32, column: u32) -> bool {
+        self.locals.contains(&(file_id, line, column))
     }
 
     /// The item that the code at a place names: where it is defined, not how the code
     /// reaches it.
-    pub fn named_at(&self, place: &Place) -> Option<Defined<'_>> {
-        let number = *self.references.get(place)?;
+    pub fn named_at_id(&self, file_id: u32, line: u32, column: u32) -> Option<Defined<'_>> {
+        let number = *self.references.get(&(file_id, line, column))?;
         Defined::parse(&self.symbols[number])
     }
 
     /// The symbol that the code at a place refers to, and where the indexed code defines it.
-    pub fn at(&self, place: &Place) -> Option<(Symbol<'_>, Option<&Place>)> {
-        let number = *self.references.get(place)?;
+    pub fn at(
+        &self,
+        file: &str,
+        line: u32,
+        column: u32,
+    ) -> Option<(Symbol<'_>, Option<PlaceRef<'_>>)> {
+        let file_id = self.file_id(file)?;
+        let number = *self.references.get(&(file_id, line, column))?;
         let symbol = Symbol::parse(&self.symbols[number])?;
-        Some((symbol, self.definitions.get(&number)))
+        Some((
+            symbol,
+            self.definitions.get(&number).map(|key| self.unpack(*key)),
+        ))
     }
 }
 

@@ -284,8 +284,10 @@ impl TypeScript {
             drop(server.stdin.take());
             // Without requests the process ends. One that does not is stopped.
             let end = Instant::now() + Duration::from_secs(30);
+            let mut pause = Duration::from_millis(1);
             while matches!(server.child.try_wait(), Ok(None)) && Instant::now() < end {
-                thread::sleep(Duration::from_millis(20));
+                thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(50));
             }
             let _ = server.child.kill();
             let _ = server.child.wait();

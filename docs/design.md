@@ -54,7 +54,8 @@ The layers above are held in place by tests of this repository:
 - [`packages/refpact/tests/architecture.test.ts`](../packages/refpact/tests/architecture.test.ts)
   loads the package. The core imports nothing but the core, except its loader, `wasm.ts`,
   which reads the module file and nothing else. Only the two backends, `native.ts` and `classic.ts`, import a
-  compiler package, and only `compiler.ts` imports them. Only the project loader (`project.ts`), the baseline, the
+  compiler package, and only `compiler.ts` imports them. Only the project loader (`project.ts`),
+  the component files (`components.ts`), the baseline, the diagram file (`diagram.ts`), the
   reader of the dependencies (`dependencies.ts`) and the loader of the core read the file
   system.
 
@@ -68,7 +69,7 @@ front end and the core are layers, and no chain leads from the core to the file 
 The TypeScript source imports only packages that its `package.json` declares.
 
 The built-in rules are checks like the checks of a user. In the core, the modules of the
-built-in constraints and demands (`uses`, `cycles`, `reach` and `demands`) may use only the
+built-in constraints and demands (`lengths`, `uses`, `cycles`, `reach` and `demands`) may use only the
 modules that hold what the crate exports: the `Check` interface, the graphs, the model and
 the errors. A rule of the Rust test checks this, so a check of a user can do what a built-in
 rule does. The lookups of the index and the checks of patterns stay behind `Setup` and

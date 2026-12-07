@@ -281,7 +281,12 @@ export type Role =
   | "modifier"
   | "required-modifier"
   | "layer"
-  | "property";
+  | "property"
+  | "entry"
+  | "name-exception"
+  | "excluded-modifier"
+  | "excluded-related"
+  | "required-visibility";
 
 /**
  * How reports and baselines print paths (SPEC section 3). A fact set is a path format, so a

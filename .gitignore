@@ -6,13 +6,25 @@ packages/refpact/wasm/
 *.tsbuildinfo
 out/
 packages/.refpact-mutation-*/
+# Leftover lock or partial temp files if a baseline/diagram update is killed mid-write
+*.baseline.lock
+*.partial.*
 
-# Editor and local tool state
+# Secrets and local environment files
+.env
+.env.*
+
+# Editor, OS, and local tool state
 .idea
 .vscode
-# Local state of Claude Code, in any directory
+.DS_Store
+Thumbs.db
 .claude/
-# Personal MCP server configuration, which can hold tokens and local paths
+.cursor/
+.gemini/
+.t3/
+CLAUDE.local.md
+# Local MCP server configuration, which can hold tokens and local paths
 .mcp.json
 
 # A pnpm store that pnpm makes beside the project when it cannot link from the global one

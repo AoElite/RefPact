@@ -1,17 +1,21 @@
 // The fixtures are real projects. If they did not pass the compiler, the planted forms
 // would not be proof that the library reads real TypeScript.
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { expect, it } from "vitest";
+
+const execFileAsync = promisify(execFile);
 
 // The compiler under test, not whichever one owns the name `tsc` in `node_modules/.bin`.
 const compiler = process.env["REFPACT_TYPESCRIPT"] || "typescript";
 const tsc = fileURLToPath(new URL(`../node_modules/${compiler}/bin/tsc`, import.meta.url));
 
-function compile(fixture: string, ...args: string[]): string {
+async function compile(fixture: string, ...args: string[]): Promise<string> {
   const cwd = fileURLToPath(new URL(`../../../fixtures/ts/${fixture}`, import.meta.url));
   try {
-    return execFileSync(process.execPath, [tsc, ...args], { cwd, encoding: "utf8", timeout: 120_000 });
+    const { stdout } = await execFileAsync(process.execPath, [tsc, ...args], { cwd, encoding: "utf8", timeout: 120_000 });
+    return stdout;
   } catch (error) {
     // A compiler that was stopped at the limit has written nothing, which is not a pass.
     const failed = error as { stdout?: string; signal?: string | null };
@@ -19,11 +23,11 @@ function compile(fixture: string, ...args: string[]): string {
   }
 }
 
-it("the clean fixture passes the compiler", () => {
-  expect(compile("app", "--noEmit", "-p", "tsconfig.json")).toBe("");
+it.concurrent("the clean fixture passes the compiler", async () => {
+  expect(await compile("app", "--noEmit", "-p", "tsconfig.json")).toBe("");
 });
 
 // `-b` builds the referenced project first, as its project reference requires.
-it("the planted fixture passes the compiler", () => {
-  expect(compile("planted", "-b")).toBe("");
+it.concurrent("the planted fixture passes the compiler", async () => {
+  expect(await compile("planted", "-b")).toBe("");
 });

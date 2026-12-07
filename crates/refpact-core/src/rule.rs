@@ -113,6 +113,13 @@ pub enum Constraint {
     MustBeAcyclic(Option<Vec<RawPattern>>),
     /// No reference may lead from one slice to another slice.
     MustBeIndependent(Vec<RawPattern>),
+    /// Code outside a slice may only refer to it through one of its entry units.
+    MustOnlyBeEnteredThrough {
+        /// The patterns of the slices. An empty list is an error.
+        slices: Vec<RawPattern>,
+        /// The patterns of the entry units of the slices, which match units exactly.
+        entries: Vec<RawPattern>,
+    },
     /// Each unit must be referred to from outside itself and the units below it.
     MustBeUsed,
     /// No chain of references may lead from the units to one of the targets.
@@ -139,15 +146,22 @@ pub enum Constraint {
 pub struct Items {
     /// `None`: any name. Otherwise a glob must match the name. An empty list is an error.
     pub named: Option<Vec<String>>,
+    /// `None`: no excluded names. Otherwise no glob may match the name. An empty list is an error.
+    pub except_named: Option<Vec<String>>,
     /// `None`: any kind. An empty list is an error.
     pub kinds: Option<Vec<String>>,
     /// `None`: any visibility. An empty list is an error.
     pub visibilities: Option<Vec<String>>,
     /// The relations that the item must have, each to one of its paths. Empty: any.
     pub related: Vec<Related>,
+    /// The relations that the item must not have to any of their paths. Empty: none.
+    pub without_related: Vec<Related>,
     /// `None`: any modifiers. Otherwise the item must have one of these. An empty list is an
     /// error.
     pub modifiers: Option<Vec<String>>,
+    /// `None`: no excluded modifiers. Otherwise the item must not have any of these. An empty
+    /// list is an error.
+    pub without_modifiers: Option<Vec<String>>,
     /// What each selected declaration must meet.
     pub must: Demand,
 }
@@ -174,6 +188,8 @@ pub enum Demand {
     Have(Related),
     /// The item must have one of these modifiers.
     HaveModifier(Vec<String>),
+    /// The item must have one of these visibilities.
+    HaveVisibility(Vec<String>),
     /// No reference inside the item may lead to one of the targets (SPEC 4.12).
     NotUse(Targets),
     /// Every reference inside the item must lead to one of the targets, or stay inside its

@@ -136,10 +136,13 @@ pub struct ItemSelection {
     name: String,
     modules: Modules,
     named: Option<Vec<String>>,
+    except_named: Option<Vec<String>>,
     kinds: Option<Vec<String>>,
     visibilities: Option<Vec<String>>,
     related: Vec<Related>,
+    without_related: Vec<Related>,
     modifiers: Option<Vec<String>>,
+    without_modifiers: Option<Vec<String>>,
 }
 
 impl ItemSelection {
@@ -148,10 +151,13 @@ impl ItemSelection {
             name,
             modules,
             named: None,
+            except_named: None,
             kinds: None,
             visibilities: None,
             related: Vec::new(),
+            without_related: Vec::new(),
             modifiers: None,
+            without_modifiers: None,
         }
     }
 
@@ -159,6 +165,15 @@ impl ItemSelection {
     /// `*Repository`, `test_*`. A glob that matches no item of the crate is an error.
     pub fn named<'a>(mut self, globs: impl IntoIterator<Item = &'a str>) -> ItemSelection {
         self.named
+            .get_or_insert_with(Vec::new)
+            .extend(globs.into_iter().map(str::to_owned));
+        self
+    }
+
+    /// Excludes items whose name one of the globs matches. A glob that matches no item of the
+    /// crate is an error.
+    pub fn except_named<'a>(mut self, globs: impl IntoIterator<Item = &'a str>) -> ItemSelection {
+        self.except_named
             .get_or_insert_with(Vec::new)
             .extend(globs.into_iter().map(str::to_owned));
         self
@@ -194,16 +209,32 @@ impl ItemSelection {
         self.related(relation::IMPLEMENTS, traits)
     }
 
+    /// Excludes types that implement one of these traits in an `impl Trait for Type` of the
+    /// crate. A trait pattern that no `impl` of the crate names is an error.
+    pub fn not_implementing(self, traits: AnyOf) -> ItemSelection {
+        self.without_related(relation::IMPLEMENTS, traits)
+    }
+
     /// Only items that derive one of these: `#[derive(Serialize)]` derives
     /// `serde::Serialize`, and `#[derive(Debug)]` derives `std::fmt::Debug`.
     pub fn deriving(self, derives: AnyOf) -> ItemSelection {
         self.related(relation::DERIVES, derives)
     }
 
+    /// Excludes items that derive one of these.
+    pub fn not_deriving(self, derives: AnyOf) -> ItemSelection {
+        self.without_related(relation::DERIVES, derives)
+    }
+
     /// Only items with one of these attributes: a built-in attribute by its name, such as
     /// `non_exhaustive`, and any other by its path, such as `tokio::main`.
     pub fn with_attribute(self, attributes: AnyOf) -> ItemSelection {
         self.related(relation::ATTRIBUTE, attributes)
+    }
+
+    /// Excludes items with one of these attributes.
+    pub fn without_attribute(self, attributes: AnyOf) -> ItemSelection {
+        self.without_related(relation::ATTRIBUTE, attributes)
     }
 
     /// Only items that other crates can name: `pub` items reached from the crate root
@@ -241,8 +272,25 @@ impl ItemSelection {
         self
     }
 
+    /// Excludes items with any of these modifiers:
+    /// `.exported().without_modifier([Modifier::Hidden]).must_have_modifier([Modifier::Documented])`.
+    pub fn without_modifier(
+        mut self,
+        modifiers: impl IntoIterator<Item = Modifier>,
+    ) -> ItemSelection {
+        self.without_modifiers
+            .get_or_insert_with(Vec::new)
+            .extend(modifier_names(modifiers));
+        self
+    }
+
     fn related(mut self, kind: &str, targets: AnyOf) -> ItemSelection {
         self.related.push(relate(kind, targets));
+        self
+    }
+
+    fn without_related(mut self, kind: &str, targets: AnyOf) -> ItemSelection {
+        self.without_related.push(relate(kind, targets));
         self
     }
 
@@ -262,6 +310,16 @@ impl ItemSelection {
     pub fn must_have_modifier(self, modifiers: impl IntoIterator<Item = Modifier>) -> Rule {
         let modifiers = modifier_names(modifiers);
         self.rule(Demand::HaveModifier(modifiers))
+    }
+
+    /// Each item must have one of these visibilities: "every field in `crate::domain` is
+    /// private".
+    pub fn must_have_visibility(self, visibilities: impl IntoIterator<Item = Visibility>) -> Rule {
+        let visibilities = visibilities
+            .into_iter()
+            .map(|visibility| visibility.as_str().to_owned())
+            .collect();
+        self.rule(Demand::HaveVisibility(visibilities))
     }
 
     /// No item may be selected. Use this to forbid items: "nothing in `crate::internal` is
@@ -389,10 +447,13 @@ impl ItemSelection {
     fn rule(self, must: Demand) -> Rule {
         let items = Items {
             named: self.named,
+            except_named: self.except_named,
             kinds: self.kinds,
             visibilities: self.visibilities,
             related: self.related,
+            without_related: self.without_related,
             modifiers: self.modifiers,
+            without_modifiers: self.without_modifiers,
             must,
         };
         Rule {

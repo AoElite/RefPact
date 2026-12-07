@@ -9,6 +9,8 @@
  * The types come from the 7.0 declarations. The 7.1 client is used through the small
  * `Api71` interfaces below, which nothing checks against the 7.1 declarations.
  */
+import path from "node:path";
+
 import type { SyntaxKind as SyntaxKindEnum } from "typescript/unstable/ast";
 import type { Node as NativeNode } from "typescript/unstable/ast";
 import type { API, Checker, Program, Project, Snapshot, SymbolFlags, Symbol as NativeSymbol } from "typescript/unstable/sync";
@@ -60,10 +62,74 @@ export async function loadNative(installed: Installed): Promise<Backend> {
   };
 }
 
+interface PooledApi {
+  readonly api: API;
+  /** Directories whose projects have been opened in this process (used by 7.0 freshness checks). */
+  readonly openedDirs: Set<string>;
+}
+
+let pooled: PooledApi | undefined;
+let exitHookRegistered = false;
+
+function closePooled(): void {
+  if (pooled !== undefined) {
+    pooled.api.close();
+    pooled = undefined;
+  }
+}
+
+function dirsOverlap(a: string, b: string): boolean {
+  if (a === b) {
+    return true;
+  }
+  const relAB = path.relative(a, b);
+  if (relAB === "" || (!relAB.startsWith("..") && !path.isAbsolute(relAB))) {
+    return true;
+  }
+  const relBA = path.relative(b, a);
+  return relBA === "" || (!relBA.startsWith("..") && !path.isAbsolute(relBA));
+}
+
+function acquireApi(client: Client, root: string, configFiles: readonly string[]): PooledApi {
+  const dirs = [root, ...configFiles.map((file) => path.dirname(file))];
+  if (pooled !== undefined && !client.is71) {
+    // TypeScript 7.0's `updateSnapshot` does not re-scan directory listings or re-read
+    // modified tsconfig files for a previously opened project directory, so re-opening an
+    // overlapping directory starts a fresh compiler process.
+    const overlaps = dirs.some((dir) => {
+      for (const prev of pooled!.openedDirs) {
+        if (dirsOverlap(dir, prev)) {
+          return true;
+        }
+      }
+      return false;
+    });
+    if (overlaps) {
+      closePooled();
+    }
+  }
+  if (pooled === undefined) {
+    pooled = { api: new client.API({ cwd: root }), openedDirs: new Set() };
+    if (!exitHookRegistered) {
+      exitHookRegistered = true;
+      process.once("beforeExit", closePooled);
+      process.once("exit", closePooled);
+    }
+  }
+  if (!client.is71) {
+    for (const dir of dirs) {
+      pooled.openedDirs.add(dir);
+    }
+  }
+  return pooled;
+}
+
 /** Opens the given tsconfig files in one compiler process. */
 function openProjects(client: Client, root: string, configFiles: readonly string[], files: ComponentFiles | undefined): CompilerSession {
-  // With a file system, the compiler asks this process for each file that it reads.
-  const api = new client.API(files !== undefined ? { cwd: root, fs: fileSystem(client, files) } : { cwd: root });
+  // With a custom file system (component files), the compiler asks this process for each
+  // file that it reads, so each load uses a dedicated compiler process.
+  const reused = files === undefined;
+  const api = reused ? acquireApi(client, root, configFiles).api : new client.API({ cwd: root, fs: fileSystem(client, files) });
   let snapshot: { dispose(): void } | undefined;
   try {
     let project: (configFile: string) => Opened | undefined;
@@ -87,19 +153,27 @@ function openProjects(client: Client, root: string, configFiles: readonly string
       if (found === undefined) {
         throw new Error(`refpact: the TypeScript compiler did not load ${configFile}`);
       }
-      return wrap(client, configFile, found, () => api.clearSourceFileCache());
+      return wrap(client, root, configFile, found, () => api.clearSourceFileCache());
     });
     const opened = snapshot;
     return {
       projects,
       close() {
         opened.dispose();
-        api.close();
+        if (reused) {
+          api.clearSourceFileCache();
+        } else {
+          api.close();
+        }
       },
     };
   } catch (error) {
     snapshot?.dispose();
-    api.close();
+    if (reused) {
+      closePooled();
+    } else {
+      api.close();
+    }
     throw error;
   }
 }
@@ -133,7 +207,7 @@ function fileSystem(client: Client, files: ComponentFiles): object {
   };
 }
 
-function wrap(client: Client, configFile: string, { program, checker, options }: Opened, forget: () => void): CompilerProject {
+function wrap(client: Client, root: string, configFile: string, { program, checker, options }: Opened, forget: () => void): CompilerProject {
   // TypeScript 7 removed `baseUrl` (error TS5102) and does not resolve with it. A project
   // that sets it would be read with those imports seen as packages, and rules on the files
   // would pass without a check.
@@ -142,7 +216,13 @@ function wrap(client: Client, configFile: string, { program, checker, options }:
       `refpact: ${configFile} sets baseUrl, which TypeScript 7 removed. Use \`paths\` instead.`,
     );
   }
+  // Skip files outside `root` (such as default libraries and hoisted `node_modules`) before
+  // asking the compiler process for each file's metadata.
   const ownFiles = program.getSourceFileNames().filter((file) => {
+    const relative = path.relative(root, file);
+    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+      return false;
+    }
     const metadata = program.getSourceFileMetadata(file);
     return metadata !== undefined && !metadata.isDefaultLibrary && !metadata.isFromExternalLibrary;
   });
@@ -164,6 +244,7 @@ function wrap(client: Client, configFile: string, { program, checker, options }:
     shorthandValueAt: (property) => checker.getShorthandAssignmentValueSymbol(property as unknown as NativeNode),
     filesOf: (symbol) => (symbol as NativeSymbol).declarations.map((declaration) => declaration.path),
     same: (a, b) => (a as NativeSymbol).id === (b as NativeSymbol).id,
+    symbolKey: (symbol) => (symbol as NativeSymbol).id,
     ownerOf(given) {
       const symbol = given as NativeSymbol;
       if ((symbol.flags & memberFlags) === 0) {

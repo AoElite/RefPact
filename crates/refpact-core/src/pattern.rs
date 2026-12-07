@@ -22,14 +22,51 @@ pub fn is_prefix(prefix: &[String], path: &[String]) -> bool {
 enum Segment {
     /// `**`: zero or more whole segments.
     Any,
+    /// A literal segment with no `*`.
+    Literal(String),
+    /// `*`: any single segment.
+    Star,
+    /// `prefix*` with no other `*`.
+    Prefix(String),
+    /// `*suffix` with no other `*`.
+    Suffix(String),
     /// A glob for one segment. `*` matches any run of characters.
     Glob(String),
+}
+
+impl Segment {
+    fn from_raw(raw: &str) -> Segment {
+        match raw.find('*') {
+            None => Segment::Literal(raw.to_owned()),
+            Some(_) if raw == "*" => Segment::Star,
+            Some(pos) if pos == raw.len() - 1 => Segment::Prefix(raw[..pos].to_owned()),
+            Some(0) if !raw[1..].contains('*') => Segment::Suffix(raw[1..].to_owned()),
+            Some(_) => Segment::Glob(raw.to_owned()),
+        }
+    }
+
+    fn matches(&self, text: &str) -> bool {
+        match self {
+            Segment::Literal(literal) => text == literal,
+            Segment::Star => true,
+            Segment::Prefix(prefix) => text.starts_with(prefix.as_str()),
+            Segment::Suffix(suffix) => text.ends_with(suffix.as_str()),
+            Segment::Glob(glob) => glob_matches(glob, text),
+            Segment::Any => unreachable!("`**` matches whole segments"),
+        }
+    }
 }
 
 /// A validated pattern.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pattern {
     segments: Vec<Segment>,
+    /// True when at least one segment is `**`.
+    has_any: bool,
+    /// True when all non-`**` segments come before any `**` (no `**` followed by another segment).
+    prefix_only: bool,
+    /// Number of non-`**` segments, a lower bound on matching path length.
+    min_len: usize,
 }
 
 impl Pattern {
@@ -39,35 +76,68 @@ impl Pattern {
             return None;
         }
         let mut segments = Vec::with_capacity(raw.len());
+        let mut has_any = false;
+        let mut prefix_only = true;
+        let mut min_len = 0;
         for segment in raw {
             if segment.is_empty() {
                 return None;
             }
             if segment == "**" {
+                has_any = true;
                 segments.push(Segment::Any);
             } else if segment.contains("**") {
                 return None;
             } else {
-                segments.push(Segment::Glob(segment.clone()));
+                if has_any {
+                    prefix_only = false;
+                }
+                min_len += 1;
+                segments.push(Segment::from_raw(segment));
             }
         }
-        Some(Pattern { segments })
+        Some(Pattern {
+            segments,
+            has_any,
+            prefix_only,
+            min_len,
+        })
     }
 
     /// Exact match: the pattern matches the whole path.
     pub fn matches(&self, path: &[String]) -> bool {
+        if self.prefix_only {
+            return (self.has_any || path.len() == self.min_len)
+                && path.len() >= self.min_len
+                && self.segments[..self.min_len]
+                    .iter()
+                    .zip(path)
+                    .all(|(segment, text)| segment.matches(text));
+        }
+        if path.len() < self.min_len {
+            return false;
+        }
         matches_from(&self.segments, path)
     }
 
     /// Match within: the pattern matches some non-empty prefix of the path.
     pub fn matches_within(&self, path: &[String]) -> bool {
-        (1..=path.len()).any(|len| self.matches(&path[..len]))
+        if path.len() < self.min_len || path.is_empty() {
+            return false;
+        }
+        if self.prefix_only {
+            return self.segments[..self.min_len]
+                .iter()
+                .zip(path)
+                .all(|(segment, text)| segment.matches(text));
+        }
+        matches_prefix(&self.segments, path, false)
     }
 
     /// The first segment, when it has no wildcard.
     pub fn literal_head(&self) -> Option<&str> {
         match self.segments.first() {
-            Some(Segment::Glob(glob)) if !glob.contains('*') => Some(glob),
+            Some(Segment::Literal(literal)) => Some(literal),
             _ => None,
         }
     }
@@ -85,20 +155,50 @@ impl Pattern {
     /// True when the pattern starts with the segments of `path` and these have no wildcard.
     pub fn literal_prefix_is(&self, path: &[String]) -> bool {
         path.len() <= self.segments.len()
-            && self.segments.iter().zip(path).all(|(segment, wanted)| {
-                matches!(segment, Segment::Glob(glob) if !glob.contains('*') && glob == wanted)
-            })
+            && self
+                .segments
+                .iter()
+                .zip(path)
+                .all(|(segment, wanted)| matches!(segment, Segment::Literal(lit) if lit == wanted))
     }
+}
+
+fn skip_any(mut pattern: &[Segment]) -> &[Segment] {
+    while let Some((Segment::Any, rest)) = pattern.split_first() {
+        pattern = rest;
+    }
+    pattern
 }
 
 fn matches_from(pattern: &[Segment], path: &[String]) -> bool {
     match pattern.split_first() {
         None => path.is_empty(),
         Some((Segment::Any, rest)) => {
+            let rest = skip_any(rest);
+            if rest.is_empty() {
+                return true;
+            }
             (0..=path.len()).any(|skip| matches_from(rest, &path[skip..]))
         }
-        Some((Segment::Glob(glob), rest)) => match path.split_first() {
-            Some((head, tail)) => glob_matches(glob, head) && matches_from(rest, tail),
+        Some((segment, rest)) => match path.split_first() {
+            Some((head, tail)) => segment.matches(head) && matches_from(rest, tail),
+            None => false,
+        },
+    }
+}
+
+fn matches_prefix(pattern: &[Segment], path: &[String], consumed: bool) -> bool {
+    match pattern.split_first() {
+        None => consumed,
+        Some((Segment::Any, rest)) => {
+            let rest = skip_any(rest);
+            if rest.is_empty() {
+                return consumed || !path.is_empty();
+            }
+            (0..=path.len()).any(|skip| matches_prefix(rest, &path[skip..], consumed || skip > 0))
+        }
+        Some((segment, rest)) => match path.split_first() {
+            Some((head, tail)) => segment.matches(head) && matches_prefix(rest, tail, true),
             None => false,
         },
     }
@@ -185,6 +285,16 @@ mod tests {
         assert!(pattern("std::fs").matches_within(&path("std::fs")));
         assert!(!pattern("std::fs").matches_within(&path("std")));
         assert!(!pattern("std::fs").matches_within(&path("std::fsx::read")));
+        assert!(!pattern("**").matches_within(&[]));
+        assert!(pattern("**").matches_within(&path("a")));
+        assert!(pattern("**::**").matches_within(&path("a::b")));
+        assert!(pattern("src::util::**").matches_within(&path("src::util::a::b")));
+        assert!(!pattern("src::util::**").matches_within(&path("src::api::a::b")));
+        assert!(pattern("src::**::db").matches_within(&path("src::x::db::item")));
+        assert!(pattern("src::**::db").matches_within(&path("src::db::item")));
+        assert!(!pattern("src::**::db").matches_within(&path("src::x::api")));
+        assert!(pattern("a::pre*::*suf::*").matches_within(&path("a::prefix::xsuf::y::z")));
+        assert!(!pattern("a::pre*::*suf::*").matches_within(&path("a::other::xsuf::y")));
     }
 
     #[test]

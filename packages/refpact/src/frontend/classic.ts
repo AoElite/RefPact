@@ -66,6 +66,8 @@ function open(ts: Compiler, configFile: string, files: ComponentFiles | undefine
   const memberFlags = Flags.Property | Flags.Method | Flags.GetAccessor | Flags.SetAccessor | Flags.EnumMember;
   const ownerFlags = Flags.Class | Flags.Interface | Flags.RegularEnum | Flags.ConstEnum;
   const native = (symbol: TsSymbol): TS.Symbol => symbol as unknown as TS.Symbol;
+  const exports = new Map<TS.Symbol, Map<string, TS.Symbol>>();
+  const owners = new Map<TS.Symbol, TS.Symbol | undefined>();
   return {
     configFile,
     options: parsed.options as Readonly<Record<string, unknown>>,
@@ -80,19 +82,34 @@ function open(ts: Compiler, configFile: string, files: ComponentFiles | undefine
     shorthandValueAt: (property: Node) => known(checker, checker.getShorthandAssignmentValueSymbol(property as unknown as TS.Node)),
     filesOf: (symbol) => (native(symbol).declarations ?? []).map((declaration) => declaration.getSourceFile().fileName),
     same: (a, b) => a === b,
-    ownerOf(symbol) {
-      if ((native(symbol).flags & memberFlags) === 0) {
+    symbolKey: (symbol) => symbol,
+    ownerOf(given) {
+      const symbol = native(given);
+      if ((symbol.flags & memberFlags) === 0) {
         return undefined;
       }
+      if (owners.has(symbol)) {
+        return owners.get(symbol);
+      }
       // A member is declared inside its owner, and the name of the owner has its symbol.
-      const name = (native(symbol).declarations?.[0]?.parent as { name?: TS.Node } | undefined)?.name;
+      const name = (symbol.declarations?.[0]?.parent as { name?: TS.Node } | undefined)?.name;
       const owner = name === undefined ? undefined : checker.getSymbolAtLocation(name);
-      return owner !== undefined && (owner.flags & ownerFlags) !== 0 ? owner : undefined;
+      const found = owner !== undefined && (owner.flags & ownerFlags) !== 0 ? owner : undefined;
+      owners.set(symbol, found);
+      return found;
     },
     isTypeParameter: (symbol) => (native(symbol).flags & Flags.TypeParameter) !== 0,
     immediateAlias: (symbol) =>
       (native(symbol).flags & Flags.Alias) === 0 ? undefined : known(checker, checker.getImmediateAliasedSymbol(native(symbol))),
-    exportsOf: (module) => new Map(checker.getExportsOfModule(native(module)).map((symbol) => [symbol.name, symbol])),
+    exportsOf(given) {
+      const module = native(given);
+      let found = exports.get(module);
+      if (found === undefined) {
+        found = new Map(checker.getExportsOfModule(module).map((symbol) => [symbol.name, symbol]));
+        exports.set(module, found);
+      }
+      return found;
+    },
   };
 }
 

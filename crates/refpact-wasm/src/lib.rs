@@ -14,7 +14,9 @@
 //! The module keeps one [`Session`], so a fact set that is loaded once serves many rules.
 //! `xtask` builds it with `cargo xtask wasm`.
 
+use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::cell::RefCell;
+use std::ptr::NonNull;
 
 use refpact_core::wire::Session;
 
@@ -23,11 +25,47 @@ thread_local! {
     static ANSWER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Reserves `len` bytes for a request. [`refpact_call`] frees them.
+/// Frees a request buffer from [`refpact_alloc`] when dropped, even if handling panics.
+struct RequestBuffer {
+    ptr: *mut u8,
+    len: usize,
+}
+
+impl RequestBuffer {
+    fn as_slice(&self) -> &[u8] {
+        if self.len == 0 {
+            &[]
+        } else {
+            // SAFETY: `self.ptr` was allocated for `self.len` bytes by `refpact_alloc` and
+            // initialized by the caller before calling `refpact_call`.
+            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        }
+    }
+}
+
+impl Drop for RequestBuffer {
+    fn drop(&mut self) {
+        if self.len > 0 {
+            let layout = Layout::array::<u8>(self.len).expect("valid byte layout");
+            // SAFETY: `self.ptr` was allocated with the same layout in `refpact_alloc`.
+            unsafe { dealloc(self.ptr, layout) };
+        }
+    }
+}
+
+/// Reserves `len` bytes for a request without zero-filling them. [`refpact_call`] frees them.
 #[no_mangle]
 pub extern "C" fn refpact_alloc(len: usize) -> *mut u8 {
-    let bytes: Box<[u8]> = vec![0; len].into_boxed_slice();
-    Box::into_raw(bytes).cast()
+    if len == 0 {
+        return NonNull::<u8>::dangling().as_ptr();
+    }
+    let layout = Layout::array::<u8>(len).expect("valid byte layout");
+    // SAFETY: `len > 0`, so `layout.size() > 0`.
+    let ptr = unsafe { alloc(layout) };
+    if ptr.is_null() {
+        handle_alloc_error(layout);
+    }
+    ptr
 }
 
 /// Answers the request of `len` bytes at `address` and frees the bytes. Returns 0 for an
@@ -35,20 +73,19 @@ pub extern "C" fn refpact_alloc(len: usize) -> *mut u8 {
 ///
 /// # Safety
 ///
-/// `address` and `len` must come from one call of [`refpact_alloc`], and the bytes must not
-/// be used after this call.
+/// `address` and `len` must come from one call of [`refpact_alloc`], all `len` bytes must
+/// have been initialized by the caller, and the bytes must not be used after this call.
 #[no_mangle]
 pub unsafe extern "C" fn refpact_call(address: *mut u8, len: usize) -> u32 {
-    // SAFETY: the caller passes back the address and the length of `refpact_alloc`, which
-    // made a boxed slice of that length.
-    let bytes = unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(address, len)) };
-    let (status, text) = match std::str::from_utf8(&bytes) {
+    let buffer = RequestBuffer { ptr: address, len };
+    let (status, text) = match std::str::from_utf8(buffer.as_slice()) {
         Ok(request) => match SESSION.with(|session| session.borrow_mut().call(request)) {
             Ok(answer) => (0, answer),
             Err(reason) => (1, reason),
         },
         Err(_) => (1, "the request is not UTF-8".to_owned()),
     };
+    drop(buffer);
     ANSWER.with(|answer| *answer.borrow_mut() = text.into_bytes());
     status
 }

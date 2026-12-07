@@ -165,11 +165,19 @@ class Mentions {
     this.starts = starts.sort((a, b) => a - b);
   }
 
+  /** True when pruning is active and none of the words occur anywhere in the file. */
+  get isEmpty(): boolean {
+    return this.starts !== undefined && this.starts.length === 0;
+  }
+
   /** True when a word begins in the text of the node. */
   in(node: Node): boolean {
     const starts = this.starts;
     if (starts === undefined) {
       return true;
+    }
+    if (starts.length === 0) {
+      return false;
     }
     let low = 0;
     let high = starts.length;
@@ -212,6 +220,9 @@ function same<T>(found: readonly T[], all: readonly T[], node: (use: T) => Node)
 
 function moduleUses(sourceFile: SourceFile, prune: boolean): ModuleUse[] {
   const mentions = new Mentions(sourceFile, MODULE_WORDS, prune);
+  if (mentions.isEmpty) {
+    return [];
+  }
   const constants = new Constants(sourceFile);
   const uses: ModuleUse[] = [];
   const visit = (node: Loose, parent: Loose | undefined): void => {
@@ -550,6 +561,9 @@ export function collectMemberUses(sourceFile: SourceFile, locals: ReadonlySet<st
 
 function memberUses(sourceFile: SourceFile, locals: ReadonlySet<string>, prune: boolean): MemberUse[] {
   const mentions = new Mentions(sourceFile, locals, prune);
+  if (mentions.isEmpty) {
+    return [];
+  }
   const uses: MemberUse[] = [];
   // The `const` variables whose value is a binding, `const f = ns`, by their name. A name
   // that the file declares more than once this way is not followed.
@@ -572,7 +586,7 @@ function memberUses(sourceFile: SourceFile, locals: ReadonlySet<string>, prune: 
         // `const { a, b: c } = ns` takes `ns.a` and `ns.b`.
         for (const element of node.name.elements ?? []) {
           const taken = element.propertyName ?? element.name;
-          if (taken?.kind === K.Identifier && element.name !== undefined && sourceFile.text.slice(element.getStart(sourceFile), element.end).slice(0, 3) !== "...") {
+          if (taken?.kind === K.Identifier && element.name !== undefined && !sourceFile.text.startsWith("...", element.getStart(sourceFile))) {
             uses.push({ object: value, member: taken, objectName: textOf(value), memberName: textOf(taken) });
           }
         }
@@ -637,7 +651,15 @@ export interface NameSite {
  * Only the compiler can tell whether a place is a use of the import or of another variable
  * with its name. Every node of the file is visited.
  */
-export function collectNameSites(sourceFile: SourceFile, uses: readonly ModuleUse[]): NameSite[] {
+export function collectNameSites(sourceFile: SourceFile, uses: readonly ModuleUse[], prune = false): NameSite[] {
+  const sites = nameSites(sourceFile, uses, prune);
+  if (checks.walk && prune) {
+    same(sites, nameSites(sourceFile, uses, false), (site) => site.node);
+  }
+  return sites;
+}
+
+function nameSites(sourceFile: SourceFile, uses: readonly ModuleUse[], prune: boolean): NameSite[] {
   const bound = uses.flatMap((use) => use.names.filter((name) => !name.kind.startsWith("export")));
   const names = new Set(bound.map((name) => textOf(name.node as Loose)));
   const namespaces = new Set(uses.flatMap((use) => (use.namespace !== undefined ? [use.namespace.local] : [])));
@@ -646,7 +668,14 @@ export function collectNameSites(sourceFile: SourceFile, uses: readonly ModuleUs
   if (names.size === 0) {
     return sites;
   }
+  const mentions = new Mentions(sourceFile, names, prune);
+  if (mentions.isEmpty) {
+    return sites;
+  }
   const visit = (node: Loose, parent: Loose): void => {
+    if (!mentions.in(node)) {
+      return;
+    }
     if (node.kind === K.ImportDeclaration || node.kind === K.ImportEqualsDeclaration || node.kind === K.ExportDeclaration) {
       return;
     }
@@ -695,13 +724,24 @@ export function collectGlobalUses(sourceFile: SourceFile): GlobalUse[] {
   // the host: the compiler need not be asked. A scope that is not modelled here only makes
   // the compiler be asked more.
   const scopes: Set<string>[] = [];
-  const declared = (name: string): boolean => LANGUAGE_NAMES.has(name) || scopes.some((scope) => scope.has(name));
+  const declared = (name: string): boolean => {
+    if (LANGUAGE_NAMES.has(name)) {
+      return true;
+    }
+    for (let depth = scopes.length - 1; depth >= 0; depth--) {
+      if (scopes[depth]!.has(name)) {
+        return true;
+      }
+    }
+    return false;
+  };
   // In each scope: the `const` variables whose value is a name that may be a global,
-  // `const p = process`, with that name.
-  const aliases: Map<string, Loose>[] = [];
+  // `const p = process`, with that name. Allocated lazily only when an alias is recorded.
+  const aliases: (Map<string, Loose> | undefined)[] = [];
+  let aliasCount = 0;
   const aliasOf = (name: string): Loose | undefined => {
     for (let depth = scopes.length - 1; depth >= 0; depth--) {
-      if (scopes[depth]?.has(name) === true) {
+      if (scopes[depth]!.has(name)) {
         return aliases[depth]?.get(name);
       }
     }
@@ -714,53 +754,81 @@ export function collectGlobalUses(sourceFile: SourceFile): GlobalUse[] {
     if (SKIPPED_NODES.has(node.kind) || isTypeHeritage(node, parent)) {
       return;
     }
-    const value = node.kind === K.VariableDeclaration ? node.initializer : undefined;
-    if (value?.kind === K.Identifier && node.name?.kind === K.Identifier && !declared(textOf(value))) {
-      const constant = parent?.kind === K.VariableDeclarationList && sourceFile.text.startsWith("const", parent.getStart(sourceFile));
-      if (constant) {
-        aliases[aliases.length - 1]?.set(textOf(node.name), value);
+    if (node.kind === K.VariableDeclaration) {
+      const value = node.initializer;
+      if (value?.kind === K.Identifier && node.name?.kind === K.Identifier && !declared(textOf(value))) {
+        const constant = parent?.kind === K.VariableDeclarationList && sourceFile.text.startsWith("const", parent.getStart(sourceFile));
+        if (constant && aliases.length > 0) {
+          const top = aliases.length - 1;
+          let map = aliases[top];
+          if (map === undefined) {
+            map = new Map();
+            aliases[top] = map;
+          }
+          const localName = textOf(node.name);
+          if (!map.has(localName)) {
+            aliasCount += 1;
+          }
+          map.set(localName, value);
+        }
       }
-    }
-    const through = node.kind === K.Identifier && parent !== undefined ? aliasOf(textOf(node)) : undefined;
-    const taken = through !== undefined ? member(parent, node) : undefined;
-    if (through !== undefined && taken !== undefined) {
-      // `p.exit`, where `const p = process`, is a use of `process.exit`.
-      found.push({ at: node, node: through, name: textOf(through), member: textOf(taken) });
-    }
-    const pattern = parent?.kind === K.VariableDeclaration && parent.initializer === node && parent.name?.kind === K.ObjectBindingPattern ? parent.name : undefined;
-    const elements = (pattern?.elements ?? []).flatMap((element) => {
-      const name = element.propertyName ?? element.name;
-      const rest = sourceFile.text.startsWith("...", element.getStart(sourceFile));
-      return name?.kind === K.Identifier && !rest ? [name] : [];
-    });
-    if (node.kind === K.Identifier && parent !== undefined && !declared(textOf(node)) && elements.length > 0 && !GLOBAL_OBJECTS.has(textOf(node))) {
-      // `const { env } = process` takes `process.env`.
-      for (const element of elements) {
-        found.push({ at: element, node, name: textOf(node), member: textOf(element) });
+    } else if (node.kind === K.Identifier && parent !== undefined) {
+      const name = textOf(node);
+      if (aliasCount > 0) {
+        const through = aliasOf(name);
+        const taken = through !== undefined ? member(parent, node) : undefined;
+        if (through !== undefined && taken !== undefined) {
+          // `p.exit`, where `const p = process`, is a use of `process.exit`.
+          found.push({ at: node, node: through, name: textOf(through), member: textOf(taken) });
+        }
       }
-    } else if (node.kind === K.Identifier && parent !== undefined && !declared(textOf(node)) && isValueName(node, parent)) {
-      const after = member(parent, node);
-      if (GLOBAL_OBJECTS.has(textOf(node)) && after !== undefined) {
-        const next = member(grand, parent);
-        found.push({ at: node, node: after, name: textOf(after), through: node, ...(next !== undefined && { member: textOf(next) }) });
-      } else {
-        const shorthand = parent.kind === K.ShorthandPropertyAssignment ? { shorthand: parent } : {};
-        found.push({ at: node, node, name: textOf(node), ...(after !== undefined && { member: textOf(after) }), ...shorthand });
+      if (!declared(name)) {
+        const pattern =
+          parent.kind === K.VariableDeclaration && parent.initializer === node && parent.name?.kind === K.ObjectBindingPattern
+            ? parent.name
+            : undefined;
+        let destructured = false;
+        if (pattern !== undefined && !GLOBAL_OBJECTS.has(name)) {
+          for (const element of pattern.elements ?? []) {
+            const prop = element.propertyName ?? element.name;
+            if (prop?.kind === K.Identifier && !sourceFile.text.startsWith("...", element.getStart(sourceFile))) {
+              // `const { env } = process` takes `process.env`.
+              destructured = true;
+              found.push({ at: prop, node, name: textOf(node), member: textOf(prop) });
+            }
+          }
+        }
+        if (!destructured && isValueName(node, parent)) {
+          const after = member(parent, node);
+          if (GLOBAL_OBJECTS.has(textOf(node)) && after !== undefined) {
+            const next = member(grand, parent);
+            found.push({ at: node, node: after, name: textOf(after), through: node, ...(next !== undefined && { member: textOf(next) }) });
+          } else {
+            const shorthand = parent.kind === K.ShorthandPropertyAssignment ? { shorthand: parent } : {};
+            found.push({ at: node, node, name, ...(after !== undefined && { member: textOf(after) }), ...shorthand });
+          }
+        }
       }
     }
     const scope = scopeNames(node);
-    if (scope !== undefined) {
+    if (scope !== undefined && scope.size > 0) {
       scopes.push(scope);
-      aliases.push(new Map());
+      aliases.push(undefined);
+      node.forEachChild((child) => visit(child as Loose, node, parent));
+      scopes.pop();
+      const popped = aliases.pop();
+      if (popped !== undefined) {
+        aliasCount -= popped.size;
+      }
+      return;
     }
     node.forEachChild((child) => visit(child as Loose, node, parent));
-    if (scope !== undefined) {
-      scopes.pop();
-      aliases.pop();
-    }
   };
-  scopes.push(statementNames(sourceFile as Loose));
-  aliases.push(new Map());
+  const topScope = statementNames(sourceFile as Loose);
+  if (topScope !== undefined && topScope.size > 0) {
+    scopes.push(topScope);
+    aliases.push(undefined);
+  }
   sourceFile.forEachChild((child) => visit(child as Loose, sourceFile as Loose, undefined));
   return found;
 }
@@ -791,13 +859,14 @@ function scopeNames(node: Loose): Set<string> | undefined {
   if (!FUNCTIONS.has(node.kind)) {
     return undefined;
   }
-  const names = new Set<string>();
+  let names: Set<string> | undefined;
   if (node.kind === K.FunctionExpression && node.name !== undefined) {
-    names.add(textOf(node.name));
+    names = new Set([textOf(node.name)]);
   }
   node.forEachChild((child) => {
     const parameter = child as Loose;
     if (parameter.kind === K.Parameter && parameter.name !== undefined) {
+      names ??= new Set();
       bindingNames(parameter.name, names);
     }
   });
@@ -852,9 +921,16 @@ const LANGUAGE_NAMES = new Set([
  * The names that the statements of a file or a block, the head of a loop or a `catch`
  * declare: imports, variables, functions, classes and enums.
  */
-function statementNames(container: Loose): Set<string> {
-  const names = new Set<string>();
-  const bindings = (node: Loose): void => bindingNames(node, names);
+function statementNames(container: Loose): Set<string> | undefined {
+  let names: Set<string> | undefined;
+  const add = (name: string): void => {
+    names ??= new Set();
+    names.add(name);
+  };
+  const bindings = (node: Loose): void => {
+    names ??= new Set();
+    bindingNames(node, names);
+  };
   const visit = (node: Loose): void => {
     switch (node.kind) {
       case K.VariableStatement:
@@ -875,7 +951,7 @@ function statementNames(container: Loose): Set<string> {
         break;
       case K.ImportClause:
         if (node.name !== undefined) {
-          names.add(textOf(node.name));
+          add(textOf(node.name));
         }
         node.forEachChild((child) => visit(child as Loose));
         break;
@@ -884,7 +960,7 @@ function statementNames(container: Loose): Set<string> {
         break;
       case K.ImportSpecifier:
       case K.NamespaceImport:
-        names.add(textOf(node.name));
+        add(textOf(node.name));
         break;
       default:
         break;
@@ -976,6 +1052,9 @@ const MARKER_WORDS = ["console", "debugger"];
 
 function markers(sourceFile: SourceFile, prune: boolean): MarkerUse[] {
   const mentions = new Mentions(sourceFile, MARKER_WORDS, prune);
+  if (mentions.isEmpty) {
+    return [];
+  }
   const found: MarkerUse[] = [];
   const visit = (node: Loose): void => {
     if (!mentions.in(node)) {

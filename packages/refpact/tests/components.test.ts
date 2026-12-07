@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import { printPath } from "../src/core/index.ts";
 import { scratchDirectory } from "./scratch.ts";
 
-import { anyOf, loadProject, rule } from "../src/index.ts";
+import { anyOf, loadProject, loadProjectFromMemory, rule } from "../src/index.ts";
 import type { Project } from "../src/index.ts";
 
 const root = scratchDirectory("refpact-components-");
@@ -81,4 +81,35 @@ it("a list names the extensions that are read, and the default reads none", () =
   const plain = loadProject(root);
   expect(plain.files).toEqual(["src/api.ts", "src/main.ts", "src/state.svelte.ts"]);
   expect(references(plain, "src/main.ts")).toEqual(["1:8 import src/App.svelte#default"]);
+});
+
+it("components with styles: true extract <style> block and src imports at exact lines", () => {
+  const styled = loadProjectFromMemory(
+    {
+      "src/tokens.css": ":root { --gap: 8px; }\n",
+      "src/row.css": '@import "./tokens.css";\n',
+      "src/Card.svelte": [
+        '<script lang="ts">',
+        "  export const title = 'card';",
+        "</script>",
+        "<style>",
+        '  @import "./tokens.css";',
+        "</style>",
+        "",
+      ].join("\n"),
+      "src/Row.vue": [
+        "<template><div /></template>",
+        "<script setup>const n = 1;</script>",
+        '<style src="./row.css"></style>',
+        "",
+      ].join("\n"),
+    },
+    { components: true, styles: true },
+  );
+  expect(references(styled, "src/Card.svelte")).toEqual(["5:3 import src/tokens.css"]);
+  expect(references(styled, "src/Row.vue")).toEqual(["3:1 import src/row.css"]);
+  const chain = rule("row does not reach tokens").files(anyOf("src/Row.vue")).mustNotReach(anyOf("src/tokens.css")).verify(styled);
+  expect(chain?.type).toBe("violated");
+  expect(chain?.message).toContain("src/Row.vue:3:1");
+  expect(chain?.message).toContain("src/row.css:1:1");
 });

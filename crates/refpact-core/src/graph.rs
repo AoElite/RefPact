@@ -20,6 +20,17 @@ pub struct Edge<'a> {
     pub target: &'a Path,
 }
 
+/// An incoming edge of a graph of nodes: a node that refers to the queried node.
+#[derive(Debug, Clone, Copy)]
+pub struct IncomingEdge<'a> {
+    /// The node that the edge leaves.
+    pub from: usize,
+    /// The position of the reference in the facts.
+    pub fact: usize,
+    /// The path of the reference that leads to the queried node.
+    pub target: &'a Path,
+}
+
 /// Valid slice patterns, from [`crate::Setup::slices`].
 #[derive(Debug, Clone)]
 pub struct Slices {
@@ -143,6 +154,23 @@ impl<'a> Graph<'a> {
         &self.edges[node]
     }
 
+    /// The incoming edges of a node: edges from other nodes that lead to `node`, in node order.
+    pub fn incoming(&self, node: usize) -> Vec<IncomingEdge<'a>> {
+        let mut found = Vec::new();
+        for (from, edges) in self.edges.iter().enumerate() {
+            for edge in edges {
+                if edge.to == node {
+                    found.push(IncomingEdge {
+                        from,
+                        fact: edge.fact,
+                        target: edge.target,
+                    });
+                }
+            }
+        }
+        found
+    }
+
     /// The fact of the reference that makes an edge, by the node and the number of its edge.
     pub fn fact(&self, from: usize, edge: usize) -> &'a Fact {
         &self.facts.facts[self.edges[from][edge].fact]
@@ -175,13 +203,26 @@ impl<'a> Graph<'a> {
             members[component].push(node);
         }
         let mut tangles = Vec::new();
+        let mut reached_by: Vec<Option<(usize, usize)>> = Vec::new();
+        let mut visited: Vec<usize> = Vec::new();
+        let mut queue: VecDeque<usize> = VecDeque::new();
         for start in 0..self.len() {
             // A tangle is reported at its first node: after that, its list is empty.
             let members = &mut members[components[start]];
             if members.len() < 2 {
                 continue;
             }
-            let cycle = shortest_cycle(start, &self.edges, &components);
+            if reached_by.is_empty() {
+                reached_by.resize(self.len(), None);
+            }
+            let cycle = shortest_cycle(
+                start,
+                &self.edges,
+                &components,
+                &mut reached_by,
+                &mut visited,
+                &mut queue,
+            );
             tangles.push(Tangle {
                 members: std::mem::take(members),
                 cycle,
@@ -230,6 +271,7 @@ impl<'a> Graph<'a> {
             distance,
             found_by: vec![None; self.len()],
             found: Vec::new(),
+            queue: VecDeque::new(),
         }
     }
 }
@@ -244,6 +286,7 @@ pub struct Search<'g, 'a> {
     /// For each node that the last search found: the node and the edge that led to it.
     found_by: Vec<Option<(usize, usize)>>,
     found: Vec<usize>,
+    queue: VecDeque<usize>,
 }
 
 impl Search<'_, '_> {
@@ -258,8 +301,9 @@ impl Search<'_, '_> {
         for node in self.found.drain(..) {
             self.found_by[node] = None;
         }
-        let mut queue = VecDeque::from([start]);
-        while let Some(node) = queue.pop_front() {
+        self.queue.clear();
+        self.queue.push_back(start);
+        while let Some(node) = self.queue.pop_front() {
             if self.ends[node] {
                 let mut steps = Vec::new();
                 let mut current = node;
@@ -279,7 +323,7 @@ impl Search<'_, '_> {
                 {
                     self.found_by[edge.to] = Some((node, number));
                     self.found.push(edge.to);
-                    queue.push_back(edge.to);
+                    self.queue.push_back(edge.to);
                 }
             }
         }
@@ -383,10 +427,15 @@ fn shortest_cycle(
     start: usize,
     edges: &[Vec<Edge<'_>>],
     components: &[usize],
+    reached_by: &mut [Option<(usize, usize)>],
+    visited: &mut Vec<usize>,
+    queue: &mut VecDeque<usize>,
 ) -> Vec<(usize, usize)> {
-    // For each node that the search reached: the node and the edge that led to it.
-    let mut reached_by: Vec<Option<(usize, usize)>> = vec![None; edges.len()];
-    let mut queue = std::collections::VecDeque::from([start]);
+    for node in visited.drain(..) {
+        reached_by[node] = None;
+    }
+    queue.clear();
+    queue.push_back(start);
     while let Some(node) = queue.pop_front() {
         for (number, edge) in edges[node].iter().enumerate() {
             if edge.to == start {
@@ -401,6 +450,7 @@ fn shortest_cycle(
             }
             if components[edge.to] == components[start] && reached_by[edge.to].is_none() {
                 reached_by[edge.to] = Some((node, number));
+                visited.push(edge.to);
                 queue.push_back(edge.to);
             }
         }

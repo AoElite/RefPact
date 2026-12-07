@@ -26,8 +26,10 @@ pub(crate) fn verify(
         }
         // The file has another text, or is not there.
         _ if crate::baseline::update_requested("REFPACT_DIAGRAM") => {
-            // Several tests can check one file, and each writes it through the same partial file.
+            // Several tests or processes can check one file; serialize writes with the lock file.
             let _guard = crate::baseline::writing();
+            let _lock = crate::baseline::FileLock::acquire(file)
+                .map_err(|error| failed(format!("cannot lock {name}: {error}")))?;
             crate::baseline::write_file(file, &text)
                 .map_err(|error| failed(format!("cannot write {name}: {error}")))
         }

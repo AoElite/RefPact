@@ -1,0 +1,86 @@
+{
+  "description": "`must_only_be_entered_through`: code outside a slice may only refer to it through one of its entry units.",
+  "separator": "/",
+  "facts": {
+    "units": [
+      "features/cart/index.ts",
+      "features/cart/internal/calc.ts",
+      "features/pay/index.ts",
+      "features/pay/internal/card.ts",
+      "app/main.ts"
+    ],
+    "kinds": ["import", "import-type"],
+    "tags": ["test"],
+    "facts": [
+      {"unit": "features/cart/index.ts", "file": "features/cart/index.ts", "line": 1, "reference": {"target": "features/cart/internal/calc.ts/#total", "kind": "import"}},
+      {"unit": "app/main.ts", "file": "app/main.ts", "line": 1, "reference": {"target": "features/cart/index.ts/#total", "aliases": ["features/cart/internal/calc.ts/#total"], "kind": "import"}},
+      {"unit": "app/main.ts", "file": "app/main.ts", "line": 2, "reference": {"target": "features/cart/internal/calc.ts/#secret", "kind": "import"}},
+      {"unit": "features/pay/internal/card.ts", "file": "features/pay/internal/card.ts", "line": 1, "reference": {"target": "features/pay/index.ts/#pay", "kind": "import"}},
+      {"unit": "features/pay/internal/card.ts", "file": "features/pay/internal/card.ts", "line": 2, "reference": {"target": "features/cart/index.ts/#total", "aliases": ["features/cart/internal/calc.ts/#total"], "kind": "import"}},
+      {"unit": "features/pay/internal/card.ts", "file": "features/pay/internal/card.ts", "line": 3, "reference": {"target": "features/cart/internal/calc.ts/#secret", "kind": "import-type"}, "tags": ["test"]}
+    ]
+  },
+  "cases": [
+    {
+      "name": "deep imports from outside a slice fail, while entry barrel and intra-slice imports pass",
+      "rule": {
+        "name": "encapsulate features",
+        "subjects": {"any_of": ["features/**"]},
+        "must_only_be_entered_through": {"slices": ["features/*"], "entries": ["features/*/index.ts"]}
+      },
+      "expect": {
+        "violations": [
+          {"unit": "app/main.ts", "line": 2, "target": "features/cart/internal/calc.ts/#secret", "written": null, "kind": "import", "detail": "uses"},
+          {"unit": "features/pay/internal/card.ts", "line": 3, "target": "features/cart/internal/calc.ts/#secret", "written": null, "kind": "import-type", "detail": "uses"}
+        ]
+      }
+    },
+    {
+      "name": "ignored tags and kind filters apply",
+      "rule": {
+        "name": "encapsulate features",
+        "subjects": {"any_of": ["features/**"]},
+        "must_only_be_entered_through": {"slices": ["features/*"], "entries": ["features/*/index.ts"]},
+        "ignore_tags": ["test"]
+      },
+      "expect": {
+        "violations": [
+          {"unit": "app/main.ts", "line": 2, "target": "features/cart/internal/calc.ts/#secret", "kind": "import"}
+        ]
+      }
+    },
+    {
+      "name": "empty entries list is an error",
+      "rule": {
+        "name": "r",
+        "subjects": {"any_of": ["features/**"]},
+        "must_only_be_entered_through": {"slices": ["features/*"], "entries": []}
+      },
+      "expect": {
+        "errors": [{"code": "empty-list", "role": "entry"}]
+      }
+    },
+    {
+      "name": "entry pattern that matches nothing is an error",
+      "rule": {
+        "name": "r",
+        "subjects": {"any_of": ["features/**"]},
+        "must_only_be_entered_through": {"slices": ["features/*"], "entries": ["features/*/public.ts"]}
+      },
+      "expect": {
+        "errors": [{"code": "pattern-matches-nothing", "role": "entry", "value": "features/*/public.ts"}]
+      }
+    },
+    {
+      "name": "when every unit in every slice is an entry, the rule cannot fail",
+      "rule": {
+        "name": "r",
+        "subjects": {"any_of": ["features/*/index.ts"]},
+        "must_only_be_entered_through": {"slices": ["features/*"], "entries": ["features/*/index.ts"]}
+      },
+      "expect": {
+        "errors": [{"code": "no-subjects"}]
+      }
+    }
+  ]
+}

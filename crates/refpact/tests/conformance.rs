@@ -24,7 +24,7 @@ use refpact::core::{
 use serde_json::{json, Value};
 
 /// The number of cases the directory holds. A harness that runs fewer cases must fail.
-const EXPECTED_CASES: usize = 305;
+const EXPECTED_CASES: usize = 317;
 
 /// The case files in the order of their names: the file name and the content.
 fn case_files() -> Vec<(String, Value)> {
@@ -259,6 +259,9 @@ fn wire_rule(rule: &Rule) -> Value {
         Constraint::MustBeIndependent(slices) => {
             json!({"type": "must-be-independent", "slices": wire_patterns(slices)})
         }
+        Constraint::MustOnlyBeEnteredThrough { slices, entries } => {
+            json!({"type": "must-only-be-entered-through", "slices": wire_patterns(slices), "entries": wire_patterns(entries)})
+        }
         Constraint::MustBeUsed => json!({"type": "must-be-used"}),
         Constraint::MustNotReach(found) => {
             json!({"type": "must-not-reach", "targets": targets(found)})
@@ -284,6 +287,9 @@ fn wire_rule(rule: &Rule) -> Value {
                 Demand::HaveModifier(modifiers) => {
                     json!({"type": "have-modifier", "modifiers": modifiers})
                 }
+                Demand::HaveVisibility(visibilities) => {
+                    json!({"type": "have-visibility", "visibilities": visibilities})
+                }
                 Demand::NotUse(found) => json!({"type": "not-use", "targets": targets(found)}),
                 Demand::OnlyUse(found) => json!({"type": "only-use", "targets": targets(found)}),
                 Demand::NotExceedLines(lines) => {
@@ -291,9 +297,12 @@ fn wire_rule(rule: &Rule) -> Value {
                 }
                 Demand::Custom(_) => unreachable!("a case is plain data"),
             };
-            json!({"type": "items", "named": items.named, "kinds": items.kinds,
-                "visibilities": items.visibilities, "modifiers": items.modifiers,
-                "related": items.related.iter().map(related).collect::<Vec<_>>(), "must": must})
+            json!({"type": "items", "named": items.named, "exceptNamed": items.except_named,
+                "kinds": items.kinds, "visibilities": items.visibilities,
+                "modifiers": items.modifiers, "withoutModifiers": items.without_modifiers,
+                "related": items.related.iter().map(related).collect::<Vec<_>>(),
+                "withoutRelated": items.without_related.iter().map(related).collect::<Vec<_>>(),
+                "must": must})
         }
         Constraint::Custom(_) => unreachable!("a case is plain data"),
     };
@@ -494,14 +503,25 @@ fn items(json: &Value, separator: &str) -> Items {
     let must = &json["must"];
     Items {
         named: (!json["named"].is_null()).then(|| globs(&json["named"])),
+        except_named: (!json["except_named"].is_null()).then(|| globs(&json["except_named"])),
         kinds: optional("kinds"),
         visibilities: optional("visibilities"),
         modifiers: optional("modifiers"),
+        without_modifiers: optional("without_modifiers"),
         related: match &json["related"] {
             Value::Null => Vec::new(),
             list => list
                 .as_array()
                 .expect("related is a list")
+                .iter()
+                .map(|entry| related(entry, separator))
+                .collect(),
+        },
+        without_related: match &json["without_related"] {
+            Value::Null => Vec::new(),
+            list => list
+                .as_array()
+                .expect("without_related is a list")
                 .iter()
                 .map(|entry| related(entry, separator))
                 .collect(),
@@ -518,6 +538,8 @@ fn items(json: &Value, separator: &str) -> Items {
             Demand::OnlyUse(targets(&must["only_use"], separator))
         } else if !must["have_modifier"].is_null() {
             Demand::HaveModifier(strings(&must["have_modifier"]))
+        } else if !must["have_visibility"].is_null() {
+            Demand::HaveVisibility(strings(&must["have_visibility"]))
         } else if !must["not_exceed_lines"].is_null() {
             Demand::NotExceedLines(must["not_exceed_lines"].as_u64().expect("lines") as u32)
         } else {
@@ -551,12 +573,13 @@ fn selection(subjects: &Subjects) -> Value {
 
 fn rule(json: &Value, separator: &str) -> Rule {
     let targets = |value: &Value| targets(value, separator);
-    const KEYS: [&str; 12] = [
+    const KEYS: [&str; 13] = [
         "must_not_use",
         "must_only_use",
         "must_not_contain",
         "must_be_acyclic",
         "must_be_independent",
+        "must_only_be_entered_through",
         "must_be_used",
         "must_not_reach",
         "must_be_reachable_from",
@@ -583,6 +606,10 @@ fn rule(json: &Value, separator: &str) -> Rule {
         "must_not_contain" => Constraint::MustNotContain(strings(value)),
         "must_be_acyclic" => Constraint::MustBeAcyclic(list("slices")),
         "must_be_independent" => Constraint::MustBeIndependent(list("slices").expect("slices")),
+        "must_only_be_entered_through" => Constraint::MustOnlyBeEnteredThrough {
+            slices: list("slices").expect("slices"),
+            entries: list("entries").expect("entries"),
+        },
         "must_be_used" => Constraint::MustBeUsed,
         "must_not_reach" => Constraint::MustNotReach(targets(value)),
         "must_be_reachable_from" => Constraint::MustBeReachableFrom(list("roots").expect("roots")),
@@ -1050,7 +1077,8 @@ fn outcome(case: &Value, facts: &FactSet, separator: &str) -> String {
 fn diagram_slices(rule: &Rule) -> Option<&[RawPattern]> {
     match &rule.constraint {
         Constraint::MustBeAcyclic(slices) => slices.as_deref(),
-        Constraint::MustBeIndependent(slices) => Some(slices.as_slice()),
+        Constraint::MustBeIndependent(slices)
+        | Constraint::MustOnlyBeEnteredThrough { slices, .. } => Some(slices.as_slice()),
         _ => None,
     }
 }

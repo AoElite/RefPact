@@ -1,7 +1,5 @@
 //! Walks the syntax trees and turns every path and every unsafe construct into a fact.
 
-use std::collections::BTreeSet;
-
 use crate::core::{Certainty, Declaration, Fact, Path, Reference, Relation, What};
 use proc_macro2::{Delimiter, Spacing, Span, TokenStream, TokenTree};
 use syn::punctuated::Punctuated;
@@ -48,16 +46,23 @@ pub(crate) fn extract(
     let mut facts = extractor.facts;
     facts.sort_by_key(|fact| (fact.line, fact.column));
     let mut sites = extractor.sites;
-    sites.sort_by_key(|site| (site.line, site.column));
-    // Each site belongs before the first fact that is after it in the text.
-    let sites = sites
-        .into_iter()
-        .map(|site| {
-            let place = (site.line, site.column);
-            let before = facts.partition_point(|fact| (fact.line, fact.column) <= place);
-            (before, site)
-        })
-        .collect();
+    let sites = if sites.is_empty() {
+        Vec::new()
+    } else {
+        sites.sort_by_key(|site| (site.line, site.column));
+        // Each site belongs before the first fact that is after it in the text.
+        let mut before = 0;
+        sites
+            .into_iter()
+            .map(|site| {
+                let place = (site.line, site.column);
+                while before < facts.len() && (facts[before].line, facts[before].column) <= place {
+                    before += 1;
+                }
+                (before, site)
+            })
+            .collect()
+    };
     Extracted {
         facts,
         declarations: extractor.declarations,
@@ -86,9 +91,9 @@ struct Extractor<'a> {
     /// Names of the enclosing blocks, innermost last.
     blocks: Vec<Names>,
     /// Local variables of the enclosing functions, closures, blocks and match arms.
-    locals: Vec<BTreeSet<String>>,
+    locals: Vec<Vec<String>>,
     /// Type and const parameters of the enclosing items.
-    generics: Vec<BTreeSet<String>>,
+    generics: Vec<Vec<String>>,
     /// True inside a range or literal pattern, where paths are expressions in the tree.
     in_pattern: bool,
     /// The path of the innermost declaration around the code, for the facts.
@@ -200,15 +205,13 @@ impl<'a> Extractor<'a> {
             certainty: Certainty::Exact,
             properties: Vec::new(),
         };
-        let facts = std::mem::take(&mut self.facts);
-        self.fact(span, None, What::Reference(reference));
-        self.sites.extend(self.facts.pop());
-        self.facts = facts;
+        let fact = self.make_fact(span, None, What::Reference(reference));
+        self.sites.push(fact);
     }
 
-    fn fact(&mut self, span: Span, note: Option<String>, what: What) {
+    fn make_fact(&self, span: Span, note: Option<String>, what: What) -> Fact {
         let start = span.start();
-        self.facts.push(Fact {
+        Fact {
             unit: self.resolver.modules[self.module].path.clone(),
             file: self.file.to_owned(),
             line: start.line as u32,
@@ -217,13 +220,21 @@ impl<'a> Extractor<'a> {
             note,
             item: self.item.clone(),
             what,
-        });
+        }
+    }
+
+    fn fact(&mut self, span: Span, note: Option<String>, what: What) {
+        let fact = self.make_fact(span, note, what);
+        self.facts.push(fact);
     }
 
     /// The tags of what is found here: the tag of test code inside test code, and the `cfg`
     /// conditions around the place.
     fn tags(&self) -> Vec<String> {
-        let mut tags = Vec::with_capacity(self.conditions.len() + 1);
+        if self.test == 0 && self.conditions.is_empty() {
+            return Vec::new();
+        }
+        let mut tags = Vec::with_capacity(self.conditions.len() + usize::from(self.test > 0));
         if self.test > 0 {
             tags.push(TAG_TEST.to_owned());
         }
@@ -582,16 +593,22 @@ impl<'a> Extractor<'a> {
     }
 
     fn is_local(&self, name: &str) -> bool {
-        self.locals.iter().any(|frame| frame.contains(name))
+        self.locals
+            .iter()
+            .any(|frame| frame.iter().any(|local| local == name))
     }
 
     fn is_generic(&self, name: &str) -> bool {
-        self.generics.iter().any(|frame| frame.contains(name))
+        self.generics
+            .iter()
+            .any(|frame| frame.iter().any(|param| param == name))
     }
 
     fn bind(&mut self, name: String) {
         if let Some(frame) = self.locals.last_mut() {
-            frame.insert(name);
+            if !frame.contains(&name) {
+                frame.push(name);
+            }
         }
     }
 
@@ -599,12 +616,30 @@ impl<'a> Extractor<'a> {
     /// only the trait is a path that can be named.
     fn path(&mut self, qself: Option<&QSelf>, path: &syn::Path, kind: &str) {
         for segment in &path.segments {
-            Visit::visit_path_arguments(self, &segment.arguments);
+            if !segment.arguments.is_empty() {
+                Visit::visit_path_arguments(self, &segment.arguments);
+            }
         }
         let mut count = path.segments.len();
         if let Some(qself) = qself {
             Visit::visit_type(self, &qself.ty);
             count = qself.position;
+        }
+        if count == 0 {
+            return;
+        }
+        if count == 1 {
+            let first = &path.segments[0];
+            let single = ident(&first.ident);
+            let span = first.ident.span();
+            self.named(
+                span,
+                span,
+                std::slice::from_ref(&single),
+                path.leading_colon.is_some(),
+                kind,
+            );
+            return;
         }
         let segments: Vec<String> = path
             .segments
@@ -613,18 +648,12 @@ impl<'a> Extractor<'a> {
             .map(|s| ident(&s.ident))
             .collect();
         // What `Self::name` names depends on the type.
-        if let (None, [first, .., last]) = (qself, &segments[..]) {
-            if first == "Self" && segments.len() == 2 {
-                let _ = last;
-                self.site(path.segments[1].ident.span(), kind);
-            }
+        if qself.is_none() && segments.len() == 2 && segments[0] == "Self" {
+            self.site(path.segments[1].ident.span(), kind);
         }
-        if let (Some(first), Some(last)) = (
-            path.segments.first(),
-            count
-                .checked_sub(1)
-                .and_then(|last| path.segments.iter().nth(last)),
-        ) {
+        if let (Some(first), Some(last)) =
+            (path.segments.first(), path.segments.iter().nth(count - 1))
+        {
             self.named(
                 first.ident.span(),
                 last.ident.span(),
@@ -646,6 +675,9 @@ impl<'a> Extractor<'a> {
     ) {
         let Some(head) = segments.first() else { return };
         if !leading_colon {
+            if head == "Self" || (head == "self" && segments.len() == 1) {
+                return;
+            }
             if self.is_generic(head) {
                 return;
             }
@@ -707,7 +739,10 @@ impl<'a> Extractor<'a> {
     }
 
     fn with_generics(&mut self, generics: &Generics, visit: impl FnOnce(&mut Self)) {
-        let names = generics
+        if generics.params.is_empty() {
+            return visit(self);
+        }
+        let names: Vec<String> = generics
             .params
             .iter()
             .filter_map(|param| match param {
@@ -716,13 +751,16 @@ impl<'a> Extractor<'a> {
                 syn::GenericParam::Lifetime(_) => None,
             })
             .collect();
+        if names.is_empty() {
+            return visit(self);
+        }
         self.generics.push(names);
         visit(self);
         self.generics.pop();
     }
 
     fn with_locals(&mut self, visit: impl FnOnce(&mut Self)) {
-        self.locals.push(BTreeSet::new());
+        self.locals.push(Vec::new());
         visit(self);
         self.locals.pop();
     }

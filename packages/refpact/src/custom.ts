@@ -42,6 +42,16 @@ export interface ImportEdge {
   readonly target: Path;
 }
 
+/** An incoming edge of the graph of files: another file that imports the queried file. */
+export interface IncomingImportEdge {
+  /** The file that the edge leaves. */
+  readonly from: Path;
+  /** The fact of the import. */
+  readonly fact: Fact;
+  /** The path of the import that leads to the queried file. */
+  readonly target: Path;
+}
+
 interface NumberedEdge extends ImportEdge {
   /** The number of the file that the edge leads to. */
   readonly node: number;
@@ -220,8 +230,9 @@ export class ItemScope extends Scope {
   /** The items that the rule selects, in order. */
   readonly items: readonly Declaration[];
   /**
-   * The imports that the rule sees inside the selected items. A front end that does not say
-   * which item holds an import gives none: the TypeScript front end is one.
+   * The imports that the rule sees inside the selected items. The TypeScript front end
+   * populates this when the project is loaded with `resolveUses: true`, and leaves it empty
+   * otherwise.
    */
   readonly itemImports: readonly SeenImport[];
 
@@ -269,6 +280,23 @@ export class Graph {
   edgesOf(file: Path): readonly ImportEdge[] {
     const node = this.numbers.get(key(file));
     return node === undefined ? [] : (this.edges[node] as NumberedEdge[]);
+  }
+
+  /** The incoming edges of a file: edges from other files that import `file`, in file order. */
+  incomingOf(file: Path): readonly IncomingImportEdge[] {
+    const target = this.numbers.get(key(file));
+    if (target === undefined) {
+      return [];
+    }
+    const found: IncomingImportEdge[] = [];
+    this.edges.forEach((edges, from) => {
+      for (const edge of edges) {
+        if (edge.node === target) {
+          found.push({ from: this.units[from] as Path, fact: edge.fact, target: edge.target });
+        }
+      }
+    });
+    return found;
   }
 
   /**

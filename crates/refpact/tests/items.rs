@@ -362,4 +362,56 @@ fn exported_items() {
         ),
         ["crate::engine::Engine", "crate::engine::parts::Gear"]
     );
+
+    // Negated item filters and visibility demands.
+    let neg = Crate::from_memory(
+        "src/lib.rs",
+        &[(
+            "src/lib.rs",
+            "pub trait Port {}\n\
+                 /// Documented public fn.\n\
+                 pub fn serve() {}\n\
+                 #[doc(hidden)]\n\
+                 pub fn hidden_hook() {}\n\
+                 #[derive(Debug)]\n\
+                 pub struct Order { pub id: u64, secret: u64 }\n\
+                 #[non_exhaustive]\n\
+                 pub struct OrderError;\n\
+                 pub struct Adapter;\n\
+                 impl Port for Adapter {}\n",
+        )],
+    )
+    .unwrap();
+    rule("exported fns except hidden are documented")
+        .items(all())
+        .of_kind([ItemKind::Fn])
+        .exported()
+        .without_modifier([refpact::Modifier::Hidden])
+        .must_have_modifier([refpact::Modifier::Documented])
+        .check(&neg);
+    rule("structs except *Error and Adapter derive Debug")
+        .items(all())
+        .of_kind([ItemKind::Struct])
+        .except_named(["*Error"])
+        .not_implementing(any_of(["crate::Port"]))
+        .must_derive(any_of(["std::fmt::Debug"]))
+        .check(&neg);
+    rule("structs without non_exhaustive and not deriving Debug implement Port")
+        .items(all())
+        .of_kind([ItemKind::Struct])
+        .without_attribute(any_of(["non_exhaustive"]))
+        .not_deriving(any_of(["std::fmt::Debug"]))
+        .must_implement(any_of(["crate::Port"]))
+        .check(&neg);
+    assert_eq!(
+        items(
+            &rule("fields are private")
+                .items(all())
+                .of_kind([ItemKind::Field])
+                .must_have_visibility([Visibility::Private])
+                .evaluate(&neg)
+                .unwrap()
+        ),
+        ["crate::Order::id"]
+    );
 }

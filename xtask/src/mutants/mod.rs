@@ -39,7 +39,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -157,52 +157,108 @@ fn check<S: Suite>(
         )];
     }
     let fast = suite.schemata(&first, &chosen);
+    let mut slow_indices: Vec<usize> = (0..chosen.len())
+        .filter(|index| !fast.contains_key(index))
+        .collect();
+    // Run `own architecture` mutations first so their longer SCIP runs overlap with everything else.
+    slow_indices.sort_by_key(|&index| !chosen[index].name.starts_with("own architecture:"));
+    let fast_indices: Vec<usize> = (0..chosen.len())
+        .filter(|index| fast.contains_key(index))
+        .collect();
+
     let mut copies = vec![first];
-    for index in 1..jobs.min(chosen.len() - fast.len()) {
+    for index in 1..jobs.min(slow_indices.len()) {
         let copy = suite.more_copy(&copies[0], index);
         copies.push(copy);
     }
 
-    let pool = Pool::new(copies);
-    let next = AtomicUsize::new(0);
+    let next_slow = AtomicUsize::new(0);
+    let next_fast = AtomicUsize::new(0);
     let survived = Mutex::new(Vec::new());
-    // The schemata only run tests, so more of them can run at once.
-    let workers = if fast.is_empty() { jobs } else { cores };
     let suite_ref = &suite;
-    thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| loop {
-                let index = next.fetch_add(1, Ordering::SeqCst);
-                let Some(mutation) = chosen.get(index) else {
+    let fast_workers = if fast_indices.is_empty() {
+        0
+    } else {
+        cores.saturating_sub(copies.len()).max(1)
+    };
+    let returned = thread::scope(|scope| {
+        let mut copy_handles = Vec::with_capacity(copies.len());
+        for mut copy in copies {
+            let slow_indices = &slow_indices;
+            let fast_indices = &fast_indices;
+            let chosen = &chosen;
+            let fast = &fast;
+            let next_slow = &next_slow;
+            let next_fast = &next_fast;
+            let survived = &survived;
+            copy_handles.push(scope.spawn(move || {
+                loop {
+                    let pos = next_slow.fetch_add(1, Ordering::SeqCst);
+                    let Some(&index) = slow_indices.get(pos) else {
+                        break;
+                    };
+                    if !run_in_copy(suite_ref, &mut copy, &chosen[index]) {
+                        survived
+                            .lock()
+                            .unwrap()
+                            .push((index, chosen[index].name.clone()));
+                    }
+                }
+                // Once all copy-based mutations are claimed, help finish fast schemata mutations.
+                loop {
+                    let pos = next_fast.fetch_add(1, Ordering::SeqCst);
+                    let Some(&index) = fast_indices.get(pos) else {
+                        break;
+                    };
+                    let caught =
+                        verdict(suite_ref, &chosen[index], suite_ref.run_fast(&fast[&index]));
+                    if !caught {
+                        survived
+                            .lock()
+                            .unwrap()
+                            .push((index, chosen[index].name.clone()));
+                    }
+                }
+                copy
+            }));
+        }
+        for _ in 0..fast_workers {
+            let fast_indices = &fast_indices;
+            let chosen = &chosen;
+            let fast = &fast;
+            let next_fast = &next_fast;
+            let survived = &survived;
+            scope.spawn(move || loop {
+                let pos = next_fast.fetch_add(1, Ordering::SeqCst);
+                let Some(&index) = fast_indices.get(pos) else {
                     break;
                 };
-                let caught = match fast.get(&index) {
-                    Some(fast) => verdict(suite_ref, mutation, suite_ref.run_fast(fast)),
-                    None => run_in_copy(suite_ref, &pool, mutation),
-                };
+                let caught = verdict(suite_ref, &chosen[index], suite_ref.run_fast(&fast[&index]));
                 if !caught {
                     survived
                         .lock()
                         .unwrap()
-                        .push((index, mutation.name.clone()));
+                        .push((index, chosen[index].name.clone()));
                 }
             });
         }
+        copy_handles
+            .into_iter()
+            .map(|handle| handle.join().expect("mutation worker panicked"))
+            .collect::<Vec<_>>()
     });
-    suite.close(pool.into_inner());
+    suite.close(returned);
     let mut survived = survived.into_inner().unwrap();
     survived.sort();
     survived.into_iter().map(|(_, name)| name).collect()
 }
 
-/// Runs one mutation in a free copy of the sources. Gives whether its test caught it.
-fn run_in_copy<S: Suite>(suite: &S, pool: &Pool<S::Copy>, mutation: &Mutation) -> bool {
-    let mut copy = pool.take();
+/// Runs one mutation in a copy of the sources. Gives whether its test caught it.
+fn run_in_copy<S: Suite>(suite: &S, copy: &mut S::Copy, mutation: &Mutation) -> bool {
     let path = copy.as_ref().join(&mutation.file);
     let original = read(&path);
     let count = original.matches(mutation.find.as_str()).count();
     if count != 1 {
-        pool.give(copy);
         say(&format!(
             "STALE     {}: {}: the text occurs {count} times in {}",
             suite.name(),
@@ -215,9 +271,8 @@ fn run_in_copy<S: Suite>(suite: &S, pool: &Pool<S::Copy>, mutation: &Mutation) -
         &path,
         &original.replacen(&mutation.find, &mutation.replace, 1),
     );
-    let outcome = suite.run(&mut copy, &mutation.test, &mutation.file);
+    let outcome = suite.run(copy, &mutation.test, &mutation.file);
     write(&path, &original);
-    pool.give(copy);
     verdict(suite, mutation, outcome)
 }
 
@@ -250,44 +305,6 @@ fn verdict<S: Suite>(suite: &S, mutation: &Mutation, outcome: Outcome) -> bool {
     };
     say(&message);
     false
-}
-
-/// The copies of the sources that are free.
-struct Pool<C> {
-    free: Mutex<Vec<C>>,
-    returned: Condvar,
-    count: usize,
-}
-
-impl<C> Pool<C> {
-    fn new(copies: Vec<C>) -> Self {
-        Pool {
-            count: copies.len(),
-            free: Mutex::new(copies),
-            returned: Condvar::new(),
-        }
-    }
-
-    fn take(&self) -> C {
-        let mut free = self.free.lock().unwrap();
-        loop {
-            if let Some(copy) = free.pop() {
-                return copy;
-            }
-            free = self.returned.wait(free).unwrap();
-        }
-    }
-
-    fn give(&self, copy: C) {
-        self.free.lock().unwrap().push(copy);
-        self.returned.notify_one();
-    }
-
-    fn into_inner(self) -> Vec<C> {
-        let copies = self.free.into_inner().unwrap();
-        assert_eq!(copies.len(), self.count, "every copy is back");
-        copies
-    }
 }
 
 /// Prints one message. A message of several lines is not mixed with others.
@@ -349,6 +366,7 @@ fn output_within(command: &mut Command, limit: Duration) -> Option<(i32, String,
     let stdout = drain(Box::new(child.stdout.take().unwrap()));
     let stderr = drain(Box::new(child.stderr.take().unwrap()));
     let start = Instant::now();
+    let mut pause = Duration::from_millis(1);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break Some(status);
@@ -358,7 +376,8 @@ fn output_within(command: &mut Command, limit: Duration) -> Option<(i32, String,
             let _ = child.wait();
             break None;
         }
-        thread::sleep(Duration::from_millis(20));
+        thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(50));
     };
     let (stdout, stderr) = (stdout.join().unwrap(), stderr.join().unwrap());
     status.map(|status| (status.code().unwrap_or(-1), stdout, stderr))
@@ -376,6 +395,18 @@ fn failed_rust_tests(output: &str) -> impl Iterator<Item = String> + '_ {
 /// is copied as a link when `keep_links` is true, and as what it points to when it is not.
 /// The files keep their times of change, so that Cargo sees a copied build as up to date.
 fn copy_tree(from: &Path, to: &Path, ignore: &[&str], keep_links: bool) {
+    copy_tree_linking(from, to, ignore, keep_links, &|_| false);
+}
+
+/// Like [`copy_tree`], but hard-links files for which `can_link` returns true (falling back
+/// to a copy if linking fails), avoiding redundant copies of immutable compiled dependencies.
+fn copy_tree_linking(
+    from: &Path,
+    to: &Path,
+    ignore: &[&str],
+    keep_links: bool,
+    can_link: &dyn Fn(&Path) -> bool,
+) {
     let fail = |error: std::io::Error| -> ! {
         panic!(
             "cannot copy {} to {}: {error}",
@@ -401,7 +432,9 @@ fn copy_tree(from: &Path, to: &Path, ignore: &[&str], keep_links: bool) {
             metadata = fs::metadata(&source).unwrap_or_else(|error| fail(error));
         }
         if metadata.is_dir() {
-            copy_tree(&source, &target, ignore, keep_links);
+            copy_tree_linking(&source, &target, ignore, keep_links, can_link);
+        } else if can_link(&source) && fs::hard_link(&source, &target).is_ok() {
+            // Hard link shares inode and mtime with zero byte copying.
         } else {
             fs::copy(&source, &target).unwrap_or_else(|error| fail(error));
             if let Ok(modified) = metadata.modified() {

@@ -202,12 +202,16 @@ fn resolve(settings: &mut cfg::Settings) -> Result<(), LoadError> {
 /// The index of rust-analyzer for a directory. `files` are the source files of the code,
 /// relative to the directory: the index is made again when one of them or a manifest
 /// changes, and is read from where it is kept otherwise.
-fn read_index(disk: &sources::Disk, mut files: Vec<String>) -> Result<scip::Index, LoadError> {
+fn read_index(
+    disk: &sources::Disk,
+    mut files: Vec<String>,
+    config: sources::AnalyzerConfig<'_>,
+) -> Result<scip::Index, LoadError> {
     files.extend(["Cargo.toml", "Cargo.lock"].map(str::to_owned));
     files.sort();
     files.dedup();
     let index = disk
-        .index(&files)
+        .index(&files, config)
         .and_then(|bytes| scip::Index::read(&bytes));
     index.map_err(|message| LoadError::Index { message })
 }

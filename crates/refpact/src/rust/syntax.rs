@@ -3,7 +3,6 @@
 //! and the extraction of facts both read it.
 
 use proc_macro2::Span;
-use syn::ext::IdentExt;
 use syn::{Attribute, Item, ItemUse, Meta, UseTree};
 
 use crate::rust::scope::{Import, Name, Names};
@@ -81,7 +80,11 @@ pub(crate) fn declare_item(names: &mut Names, item: &Item) {
 
 /// An identifier as text, without the `r#` of a raw identifier.
 pub(crate) fn ident(ident: &syn::Ident) -> String {
-    ident.unraw().to_string()
+    let text = ident.to_string();
+    match text.strip_prefix("r#") {
+        Some(stripped) => stripped.to_owned(),
+        None => text,
+    }
 }
 
 /// One name that a `use` declaration brings in.

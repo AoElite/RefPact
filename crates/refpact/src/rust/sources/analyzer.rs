@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 
 use super::json::Json;
-use super::{span, Disk, INDEX_LIMIT, RUST_ANALYZER};
+use super::{span, AnalyzerConfig, Disk, INDEX_LIMIT, RUST_ANALYZER};
 use crate::rust::workers;
 
 /// The expansions of some macros, by the place of the macro: the file, the line and the
@@ -27,6 +27,7 @@ pub(crate) fn expansions(
     disk: &Disk,
     inputs: &[String],
     places: &[(String, u32, u32)],
+    config: AnalyzerConfig<'_>,
 ) -> Result<Expansions, String> {
     if places.is_empty() {
         return Ok(Expansions::new());
@@ -41,7 +42,7 @@ pub(crate) fn expansions(
     let mut place = DefaultHasher::new();
     base.hash(&mut place);
     let own = format!("{:016x}-", place.finish());
-    let state = disk.state(RUST_ANALYZER, &inputs);
+    let state = disk.state(RUST_ANALYZER, &inputs, config);
     let name = format!("{own}{state:016x}.expansions");
     if let Some(kept) = std::fs::read_to_string(cache.join(&name))
         .ok()
@@ -49,7 +50,7 @@ pub(crate) fn expansions(
     {
         return Ok(kept);
     }
-    let found = ask(disk, places)?;
+    let found = ask(disk, places, config)?;
     // Without the directory, the expansions are made and not kept.
     if std::fs::create_dir_all(&cache).is_ok() {
         for entry in std::fs::read_dir(&cache).into_iter().flatten().flatten() {
@@ -102,7 +103,11 @@ fn read_kept(text: String) -> Option<Expansions> {
 }
 
 /// Runs rust-analyzer as a language server on the directory and asks it for each expansion.
-fn ask(disk: &Disk, places: &[(String, u32, u32)]) -> Result<Expansions, String> {
+fn ask(
+    disk: &Disk,
+    places: &[(String, u32, u32)],
+    config: AnalyzerConfig<'_>,
+) -> Result<Expansions, String> {
     let base = std::fs::canonicalize(&disk.base).unwrap_or_else(|_| disk.base.clone());
     let uri = |file: &str| {
         let path = base.join(file);
@@ -119,12 +124,16 @@ fn ask(disk: &Disk, places: &[(String, u32, u32)]) -> Result<Expansions, String>
     };
     let mut server = Server::start()?;
     let root = json_text(&uri(""));
+    let extra_cargo = config
+        .cargo_fields()
+        .map(|fields| format!(",{fields}"))
+        .unwrap_or_default();
     server.request(
         "initialize",
         &format!(
             "{{\"processId\":{},\"rootUri\":{root},\"capabilities\":{{\"experimental\":\
              {{\"serverStatusNotification\":true}}}},\"initializationOptions\":{{\
-             \"procMacro\":{{\"enable\":true}},\"cargo\":{{\"buildScripts\":{{\"enable\":true}}}},\
+             \"procMacro\":{{\"enable\":true}},\"cargo\":{{\"buildScripts\":{{\"enable\":true}}{extra_cargo}}},\
              \"checkOnSave\":false,\"cachePriming\":{{\"enable\":false}}}}}}",
             std::process::id()
         ),

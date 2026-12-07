@@ -4,15 +4,39 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
 use std::time::Duration;
 
 use serde_json::Value;
 
 use super::schemata::{self, Span};
 use super::{
-    copy_tree, failed_rust_tests, output, output_within, read, say, slashed, tail, write, Mutation,
-    Outcome, Suite,
+    copy_tree, copy_tree_linking, failed_rust_tests, output, output_within, read, say, slashed,
+    symlink, tail, write, Mutation, Outcome, Suite,
 };
+
+/// Whether `path` is an immutable artifact that can be hard-linked across mutation copies
+/// instead of copied byte-for-byte: compiled third-party dependencies in `target/debug/deps`,
+/// or kept SCIP/expansion cache files in `target/refpact-index` (which are written atomically
+/// via `.part` + rename and never mutated in place).
+fn is_immutable_artifact(path: &Path) -> bool {
+    let parent_name = path.parent().and_then(|parent| parent.file_name());
+    let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    if parent_name.is_some_and(|name| name == "refpact-index") {
+        return matches!(ext, "scip" | "expansions");
+    }
+    if !parent_name.is_some_and(|name| name == "deps") {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    name.starts_with("lib")
+        && !name.starts_with("librefpact")
+        && matches!(ext, "rlib" | "rmeta" | "so" | "dylib" | "dll")
+}
 
 /// What a copy of the workspace needs: the sources of the crates and what their tests read.
 /// The copies hold `xtask` because the workspace names it, but they do not build or test it
@@ -89,7 +113,9 @@ impl Rust {
     /// its tests.
     fn binaries(messages: &[Value]) -> Vec<Binary> {
         let built = messages.iter().filter(|message| {
-            message["reason"] == "compiler-artifact" && message["executable"].is_string()
+            message["reason"] == "compiler-artifact"
+                && message["profile"]["test"] == true
+                && message["executable"].is_string()
         });
         built
             .map(|message| {
@@ -136,49 +162,76 @@ impl Rust {
             .collect()
     }
 
-    /// Runs the test binaries of the schemata with mutation `number` switched on: those that
-    /// have `test`, or all of them.
+    /// Runs one test binary with an optional list of exact test names and `REFPACT_MUTANT`.
+    fn run_binary(
+        binary: &Binary,
+        number: Option<usize>,
+        exact_tests: &[&str],
+        label: Option<&str>,
+    ) -> Outcome {
+        let mut command = Command::new(&binary.executable);
+        if !exact_tests.is_empty() {
+            command.arg("--exact").args(exact_tests);
+        }
+        command
+            .current_dir(&binary.directory)
+            .env("CARGO_TERM_COLOR", "never")
+            .env("CARGO_MANIFEST_DIR", &binary.directory);
+        if let Some(number) = number {
+            command.env("REFPACT_MUTANT", number.to_string());
+        }
+        let mut outcome = Outcome::default();
+        match output_within(&mut command, LIMIT) {
+            Some((code, stdout, stderr)) => {
+                outcome.code = code;
+                outcome.failed.extend(failed_rust_tests(&stdout));
+                outcome.output.push_str(&stdout);
+                outcome.output.push_str(&stderr);
+            }
+            None => {
+                outcome.code = 1;
+                outcome.output.push_str("timed out\n");
+                outcome.failed.insert(match label {
+                    Some(test) => format!("{test} (timed out)"),
+                    None => "timed out".to_string(),
+                });
+            }
+        }
+        outcome
+    }
+
+    /// Runs the test binaries of the schemata with mutation `number` switched on: only the
+    /// exact tests matching `test`, or all binaries when no test matched.
     fn run_binaries(&self, number: usize, test: Option<&str>) -> Outcome {
-        let chosen: Vec<&Binary> = self
-            .binaries
-            .iter()
-            .filter(|binary| {
-                test.is_none_or(|test| binary.tests.iter().any(|name| self.matches(test, name)))
-            })
-            .collect();
-        let filter = test.filter(|_| !chosen.is_empty());
-        let binaries = if chosen.is_empty() {
-            self.binaries.iter().collect()
+        let chosen: Vec<(&Binary, Vec<&str>)> = match test {
+            Some(test) => self
+                .binaries
+                .iter()
+                .filter_map(|binary| {
+                    let matched: Vec<&str> = binary
+                        .tests
+                        .iter()
+                        .filter(|name| self.matches(test, name))
+                        .map(String::as_str)
+                        .collect();
+                    (!matched.is_empty()).then_some((binary, matched))
+                })
+                .collect(),
+            None => self.binaries.iter().map(|b| (b, Vec::new())).collect(),
+        };
+        let to_run: Vec<(&Binary, Vec<&str>)> = if chosen.is_empty() {
+            self.binaries.iter().map(|b| (b, Vec::new())).collect()
         } else {
             chosen
         };
         let mut outcome = Outcome::default();
-        for binary in binaries {
-            let mut command = Command::new(&binary.executable);
-            command
-                .args(filter)
-                .current_dir(&binary.directory)
-                .env("REFPACT_MUTANT", number.to_string())
-                .env("CARGO_TERM_COLOR", "never")
-                .env("CARGO_MANIFEST_DIR", &binary.directory);
-            match output_within(&mut command, LIMIT) {
-                Some((code, stdout, stderr)) => {
-                    if code != 0 {
-                        outcome.code = code;
-                    }
-                    outcome.failed.extend(failed_rust_tests(&stdout));
-                    outcome.output.push_str(&stdout);
-                    outcome.output.push_str(&stderr);
-                }
-                None => {
-                    outcome.code = 1;
-                    outcome.output.push_str("timed out\n");
-                    outcome.failed.insert(match test {
-                        Some(test) => format!("{test} (timed out)"),
-                        None => "timed out".to_string(),
-                    });
-                }
+        for (binary, exact_tests) in to_run {
+            let one = Self::run_binary(binary, Some(number), &exact_tests, test);
+            if one.code != 0 {
+                outcome.code = one.code;
             }
+            outcome.failed.extend(one.failed);
+            outcome.output.push_str(&one.output);
         }
         outcome
     }
@@ -252,7 +305,11 @@ impl Suite for Rust {
             .unwrap_or_else(|error| panic!("cannot make {}: {error}", copy.display()));
         for entry in ENTRIES {
             let source = self.root.join(entry);
-            if source.is_dir() {
+            if entry == "fixtures" {
+                // No Rust mutation modifies `fixtures/`, and symlinking lets canonical fixture
+                // paths match the repository's warm `target/refpact-index` SCIP caches.
+                symlink(&source, &copy.join(entry), true);
+            } else if source.is_dir() {
                 copy_tree(
                     &source,
                     &copy.join(entry),
@@ -265,48 +322,100 @@ impl Suite for Rust {
             }
         }
         // The dependencies that the repository has built already, so that the first build
-        // compiles only the crates of the workspace.
+        // compiles only the crates of the workspace. Immutable third-party artifacts in `deps`
+        // and kept SCIP indices in `refpact-index` are hard-linked rather than copied.
         let built = self.root.join("target").join("debug");
         for part in ["deps", "build", ".fingerprint"] {
             if built.join(part).is_dir() {
                 let target = copy.join("target").join("debug").join(part);
-                copy_tree(&built.join(part), &target, &[], true);
+                copy_tree_linking(
+                    &built.join(part),
+                    &target,
+                    &[],
+                    true,
+                    &is_immutable_artifact,
+                );
             }
+        }
+        let scip_cache = self.root.join("target").join("refpact-index");
+        if scip_cache.is_dir() {
+            copy_tree_linking(
+                &scip_cache,
+                &copy.join("target").join("refpact-index"),
+                &[],
+                true,
+                &is_immutable_artifact,
+            );
         }
         copy
     }
 
     fn more_copy(&mut self, first: &PathBuf, index: usize) -> PathBuf {
-        // The build is copied too, so that each copy builds only the crates of the workspace.
+        // The build and warm fixture SCIP indices are copied/hard-linked too, so each copy
+        // builds only the mutated crate and skips re-indexing unchanged fixtures.
         let copy = self.work.join(index.to_string());
-        copy_tree(first, &copy, &["incremental"], true);
+        copy_tree_linking(first, &copy, &["incremental"], true, &is_immutable_artifact);
         copy
     }
 
     fn baseline(&mut self, copy: &mut PathBuf) -> Result<(), String> {
-        let (code, text) = output(&mut Self::cargo(
-            copy,
-            &[
-                "test",
-                "--workspace",
-                "--exclude",
-                "xtask",
-                "--offline",
-                "--no-fail-fast",
-            ],
-        ));
-        if code != 0 {
+        let (built, messages, text) = Self::build_tests(copy);
+        if !built {
             return Err(text);
         }
-        // Which test target has each test.
-        let (_, messages, _) = Self::build_tests(copy);
-        for binary in Self::binaries(&messages) {
-            for test in binary.tests {
+        let binaries = Self::binaries(&messages);
+        for binary in &binaries {
+            for test in &binary.tests {
                 self.targets
-                    .entry(test)
+                    .entry(test.clone())
                     .or_default()
                     .insert((binary.package.clone(), binary.selector.clone()));
             }
+        }
+        // Run non-fixture-compiling test binaries and doctests concurrently; run
+        // `fixtures_compile` afterwards so its `cargo check` calls do not race with
+        // `rust-analyzer scip` indexing the same fixture directories.
+        let (compile_binaries, other_binaries): (Vec<&Binary>, Vec<&Binary>) = binaries
+            .iter()
+            .partition(|binary| binary.selector.iter().any(|s| s == "fixtures_compile"));
+        let mut results: Vec<(i32, String)> = thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(other_binaries.len() + 1);
+            for binary in other_binaries {
+                handles.push(scope.spawn(move || {
+                    let outcome = Self::run_binary(binary, None, &[], None);
+                    (outcome.code, outcome.output)
+                }));
+            }
+            let copy_path = copy.as_path();
+            handles.push(scope.spawn(move || {
+                output(&mut Self::cargo(
+                    copy_path,
+                    &[
+                        "test",
+                        "--doc",
+                        "--workspace",
+                        "--exclude",
+                        "xtask",
+                        "--offline",
+                    ],
+                ))
+            }));
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("baseline test thread panicked"))
+                .collect()
+        });
+        for binary in compile_binaries {
+            let outcome = Self::run_binary(binary, None, &[], None);
+            results.push((outcome.code, outcome.output));
+        }
+        let failed: Vec<String> = results
+            .into_iter()
+            .filter(|(code, _)| *code != 0)
+            .map(|(_, out)| out)
+            .collect();
+        if !failed.is_empty() {
+            return Err(failed.join("\n"));
         }
         Ok(())
     }
@@ -317,7 +426,7 @@ impl Suite for Rust {
 
     fn schemata(&mut self, first: &PathBuf, chosen: &[Mutation]) -> HashMap<usize, Fast> {
         let copy = self.work.join("schemata");
-        copy_tree(first, &copy, &["incremental"], true);
+        copy_tree_linking(first, &copy, &["incremental"], true, &is_immutable_artifact);
         let mut by_file: BTreeMap<String, Vec<(usize, String, String)>> = BTreeMap::new();
         let mut number_of = BTreeMap::new();
         for (index, mutation) in chosen.iter().enumerate() {
@@ -386,9 +495,39 @@ impl Suite for Rust {
         };
 
         // Which binary has each test, and the tests that fail with no mutation: a mutation
-        // that names one of them is built on its own.
+        // that names one of them is built on its own. Only the tests actually referenced by
+        // active schemata mutations need to be checked here, and their binaries run in parallel.
         self.binaries = Self::binaries(&messages);
-        let unreliable = self.run_binaries(0, None).failed;
+        let needed: Vec<(&Binary, Vec<&str>)> = self
+            .binaries
+            .iter()
+            .filter_map(|binary| {
+                let tests: Vec<&str> = binary
+                    .tests
+                    .iter()
+                    .filter(|name| {
+                        number_of.iter().any(|(index, number)| {
+                            !excluded.contains(number) && self.matches(&chosen[*index].test, name)
+                        })
+                    })
+                    .map(String::as_str)
+                    .collect();
+                (!tests.is_empty()).then_some((binary, tests))
+            })
+            .collect();
+        let unreliable: BTreeSet<String> = thread::scope(|scope| {
+            let handles: Vec<_> = needed
+                .iter()
+                .map(|(binary, tests)| {
+                    scope.spawn(move || Self::run_binary(binary, Some(0), tests, None).failed)
+                })
+                .collect();
+            let mut failed = BTreeSet::new();
+            for handle in handles {
+                failed.extend(handle.join().expect("schemata check thread panicked"));
+            }
+            failed
+        });
         let mut fast = HashMap::new();
         for (index, number) in number_of {
             let test = &chosen[index].test;
@@ -411,18 +550,21 @@ impl Suite for Rust {
     }
 
     fn run(&self, copy: &mut PathBuf, test: &str, _file: &str) -> Outcome {
-        let mut targets = BTreeSet::new();
+        let mut by_target: BTreeMap<(String, Vec<String>), Vec<&str>> = BTreeMap::new();
         for (name, places) in &self.targets {
             if self.matches(test, name) {
-                targets.extend(places.iter().cloned());
+                for place in places {
+                    by_target.entry(place.clone()).or_default().push(name);
+                }
             }
         }
-        let mut commands: Vec<Command> = targets
+        let mut commands: Vec<Command> = by_target
             .iter()
-            .map(|(package, selector)| {
+            .map(|((package, selector), exact_tests)| {
                 let mut args = vec!["test", "--offline", "--no-fail-fast", "-p", package];
                 args.extend(selector.iter().map(String::as_str));
-                args.extend(["--", test]);
+                args.extend(["--", "--exact"]);
+                args.extend(exact_tests.iter().copied());
                 Self::cargo(copy, &args)
             })
             .collect();

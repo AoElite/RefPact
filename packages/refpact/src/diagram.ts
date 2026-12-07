@@ -1,7 +1,7 @@
 /** The diagram file: a diagram that a test keeps current. */
 import { readFileSync } from "node:fs";
 
-import { updateRequested, writeFile } from "./baseline.ts";
+import { updateRequested, withFileLock, writeFile } from "./baseline.ts";
 import { diagramFormat, renderStaleDiagram } from "./core/index.ts";
 import type { DiagramFormat } from "./core/index.ts";
 import type { Failure } from "./rules.ts";
@@ -37,7 +37,7 @@ export function verifyDiagram(rule: string, file: string, draw: (format: Diagram
   }
   if (updateRequested("REFPACT_DIAGRAM")) {
     try {
-      writeFile(file, text);
+      withFileLock(file, () => writeFile(file, text));
     } catch (error) {
       return { type: "diagram", message: `refpact: cannot write ${file}: ${(error as Error).message}` };
     }

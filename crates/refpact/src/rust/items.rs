@@ -1,6 +1,6 @@
 //! Declarations: the named items of each module, with their kind, visibility and relations.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use crate::core::{Declaration, Path, Relation};
 use crate::rust::scope::{Module, Name, Resolver};
@@ -200,8 +200,8 @@ pub(crate) fn attach_impls(declarations: &mut [Declaration], impls: &[Impl]) {
 pub(crate) fn attach_exports(declarations: &mut [Declaration], modules: &[Module]) {
     let mut exports = Exports {
         resolver: Resolver { modules },
-        visited: BTreeSet::new(),
-        paths: BTreeMap::new(),
+        visited: vec![false; modules.len()],
+        paths: HashMap::new(),
     };
     exports.walk(0, &["crate".to_owned()]);
     for declaration in declarations.iter_mut() {
@@ -230,17 +230,18 @@ pub(crate) fn attach_exports(declarations: &mut [Declaration], modules: &[Module
 struct Exports<'a> {
     resolver: Resolver<'a>,
     /// The modules whose names are already exported. A module is walked once.
-    visited: BTreeSet<usize>,
+    visited: Vec<bool>,
     /// The public paths of each definition, in the order that they are found.
-    paths: BTreeMap<Path, Vec<Path>>,
+    paths: HashMap<Path, Vec<Path>>,
 }
 
 impl Exports<'_> {
     /// Exports the names of `module` at `prefix`.
     fn walk(&mut self, module: usize, prefix: &[String]) {
-        if !self.visited.insert(module) {
+        if self.visited[module] {
             return;
         }
+        self.visited[module] = true;
         let modules = self.resolver.modules;
         let at = |name: &str| {
             let mut path = prefix.to_vec();

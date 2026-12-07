@@ -1,0 +1,171 @@
+{
+  "description": "Negated item filters (`except_named`, `without_modifiers`, `without_related`) and `have_visibility` demand.",
+  "separator": "::",
+  "facts": {
+    "units": ["crate", "crate::api", "crate::domain"],
+    "items": [
+      "crate::api::serve",
+      "crate::api::internal_hook",
+      "crate::domain::Order",
+      "crate::domain::OrderError",
+      "crate::domain::Order::id"
+    ],
+    "kinds": ["use"],
+    "tags": [],
+    "item_kinds": ["fn", "struct", "field"],
+    "member_kinds": ["field"],
+    "visibilities": ["pub", "pub(crate)", "private"],
+    "relations": ["derives", "attribute"],
+    "modifiers": ["documented", "hidden"],
+    "facts": [],
+    "declarations": [
+      {
+        "path": "crate::api::serve",
+        "name": "serve",
+        "unit": "crate::api",
+        "file": "src/api.rs",
+        "line": 1,
+        "kind": "fn",
+        "visibility": "pub",
+        "modifiers": ["documented"]
+      },
+      {
+        "path": "crate::api::internal_hook",
+        "name": "internal_hook",
+        "unit": "crate::api",
+        "file": "src/api.rs",
+        "line": 5,
+        "kind": "fn",
+        "visibility": "pub",
+        "modifiers": ["hidden"]
+      },
+      {
+        "path": "crate::domain::Order",
+        "name": "Order",
+        "unit": "crate::domain",
+        "file": "src/domain.rs",
+        "line": 1,
+        "kind": "struct",
+        "visibility": "pub",
+        "relations": [{"relation": "derives", "target": "std::fmt::Debug"}]
+      },
+      {
+        "path": "crate::domain::OrderError",
+        "name": "OrderError",
+        "unit": "crate::domain",
+        "file": "src/domain.rs",
+        "line": 5,
+        "kind": "struct",
+        "visibility": "pub",
+        "relations": [{"relation": "attribute", "target": "non_exhaustive"}]
+      },
+      {
+        "path": "crate::domain::Order::id",
+        "name": "id",
+        "unit": "crate::domain",
+        "file": "src/domain.rs",
+        "line": 2,
+        "kind": "field",
+        "visibility": "pub"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "without_modifiers leaves out hidden items when demanding documentation",
+      "rule": {
+        "name": "r",
+        "subjects": {"any_of": ["crate::api"]},
+        "items": {
+          "visibilities": ["pub"],
+          "without_modifiers": ["hidden"],
+          "must": {"have_modifier": ["documented"]}
+        }
+      },
+      "expect": {"violations": []}
+    },
+    {
+      "name": "except_named excludes matching item names",
+      "rule": {
+        "name": "r",
+        "subjects": {"any_of": ["crate::domain"]},
+        "items": {
+          "kinds": ["struct"],
+          "except_named": ["*Error"],
+          "must": {"have": {"relation": "derives", "any_of": ["std::fmt::Debug"]}}
+        }
+      },
+      "expect": {"violations": []}
+    },
+    {
+      "name": "without_related excludes items with a matching relation",
+      "rule": {
+        "name": "r",
+        "subjects": {"any_of": ["crate::domain"]},
+        "items": {
+          "kinds": ["struct"],
+          "without_related": [{"relation": "attribute", "any_of": ["non_exhaustive"]}],
+          "must": {"have": {"relation": "derives", "any_of": ["std::fmt::Debug"]}}
+        }
+      },
+      "expect": {"violations": []}
+    },
+    {
+      "name": "have_visibility demands one of the listed visibilities",
+      "rule": {
+        "name": "r",
+        "subjects": {"any_of": ["crate::domain"]},
+        "items": {
+          "kinds": ["field"],
+          "must": {"have_visibility": ["private"]}
+        }
+      },
+      "expect": {
+        "violations": [
+          {"unit": "crate::domain", "line": 2, "detail": "item", "item": "crate::domain::Order::id", "item_kind": "field"}
+        ]
+      }
+    },
+    {
+      "name": "an excluded name that matches nothing is an error",
+      "rule": {
+        "name": "r",
+        "subjects": {"all": true},
+        "items": {
+          "except_named": ["*Missing"],
+          "must": "not_exist"
+        }
+      },
+      "expect": {
+        "errors": [{"code": "pattern-matches-nothing", "role": "name-exception", "value": "*Missing"}]
+      }
+    },
+    {
+      "name": "an unknown excluded modifier is an error",
+      "rule": {
+        "name": "r",
+        "subjects": {"all": true},
+        "items": {
+          "without_modifiers": ["ghost"],
+          "must": "not_exist"
+        }
+      },
+      "expect": {
+        "errors": [{"code": "unknown-modifier", "role": "excluded-modifier", "value": "ghost"}]
+      }
+    },
+    {
+      "name": "an unknown required visibility is an error",
+      "rule": {
+        "name": "r",
+        "subjects": {"all": true},
+        "items": {
+          "must": {"have_visibility": ["internal"]}
+        }
+      },
+      "expect": {
+        "errors": [{"code": "unknown-visibility", "role": "required-visibility", "value": "internal"}]
+      }
+    }
+  ]
+}
