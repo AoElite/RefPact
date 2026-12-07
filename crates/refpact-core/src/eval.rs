@@ -69,6 +69,9 @@ impl Check for Constraint {
             Constraint::MustNotContain(markers) => uses::not_contain(markers, setup),
             Constraint::MustBeAcyclic(slices) => cycles::acyclic(slices.as_deref(), setup),
             Constraint::MustBeIndependent(slices) => uses::independent(slices, setup),
+            Constraint::MustOnlyBeEnteredThrough { slices, entries } => {
+                uses::only_entered_through(slices, entries, setup)
+            }
             Constraint::MustBeUsed => reach::used(setup),
             Constraint::MustNotReach(targets) => reach::not_reach(targets, setup),
             Constraint::MustBeReachableFrom(roots) => reach::reachable_from(roots, setup),
@@ -275,14 +278,20 @@ fn exempt_facts(
     reads_references: bool,
 ) -> Vec<usize> {
     let facts = index.facts;
+    let from_selected: Vec<Vec<bool>> = exemptions
+        .iter()
+        .map(|(from, _)| facts.units.iter().map(|unit| from.has(unit)).collect())
+        .collect();
     let mut exempt = vec![false; facts.facts.len()];
     let mut used = vec![false; exemptions.len()];
     for (position, fact) in facts.facts.iter().enumerate() {
         let What::Reference(reference) = &fact.what else {
             continue;
         };
-        for (number, (from, to)) in exemptions.iter().enumerate() {
-            let lets_pass = from.has(&fact.unit)
+        let unit = index.unit_of_fact(position);
+        for (number, (_, to)) in exemptions.iter().enumerate() {
+            let from_matches = unit.is_some_and(|u| from_selected[number][u]);
+            let lets_pass = from_matches
                 && reference
                     .paths()
                     .any(|path| to.iter().any(|pattern| pattern.matches_within(path)));

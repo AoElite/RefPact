@@ -20,6 +20,7 @@ impl ItemCheck for Demand {
             Demand::BeNamed(names) => demands::be_named(names, setup),
             Demand::Have(related) => demands::have(&related.relation, &related.any_of, setup),
             Demand::HaveModifier(modifiers) => demands::have_modifier(modifiers, setup),
+            Demand::HaveVisibility(visibilities) => demands::have_visibility(visibilities, setup),
             Demand::NotUse(targets) => demands::not_use(targets, setup),
             Demand::OnlyUse(targets) => demands::only_use(targets, setup),
             Demand::NotExceedLines(limit) => lengths::items(*limit, setup),
@@ -31,12 +32,15 @@ impl ItemCheck for Demand {
 /// The filters of a rule about items, after the checks of SPEC section 5.
 struct Filter<'c> {
     named: Option<Vec<Pattern>>,
+    except_named: Option<Vec<Pattern>>,
     kinds: Option<&'c [String]>,
     /// The kinds of members, which the filter selects only when `kinds` names them.
     members: Vec<String>,
     visibilities: Option<&'c [String]>,
     related: Vec<(&'c str, Vec<Pattern>)>,
+    without_related: Vec<(&'c str, Vec<Pattern>)>,
     modifiers: Option<&'c [String]>,
+    without_modifiers: Option<&'c [String]>,
 }
 
 impl Filter<'_> {
@@ -44,6 +48,10 @@ impl Filter<'_> {
     fn selects(&self, declaration: &Declaration) -> bool {
         self.named.as_ref().map_or(true, |globs| {
             globs
+                .iter()
+                .any(|glob| glob.matches(std::slice::from_ref(&declaration.name)))
+        }) && self.except_named.as_ref().map_or(true, |globs| {
+            !globs
                 .iter()
                 .any(|glob| glob.matches(std::slice::from_ref(&declaration.name)))
         }) && self
@@ -59,8 +67,22 @@ impl Filter<'_> {
                     .iter()
                     .any(|modifier| modifiers.contains(modifier))
             })
+            && self.without_modifiers.map_or(true, |modifiers| {
+                !declaration
+                    .modifiers
+                    .iter()
+                    .any(|modifier| modifiers.contains(modifier))
+            })
             && self.related.iter().all(|(relation, targets)| {
                 declaration.relations.iter().any(|tie| {
+                    tie.relation == *relation
+                        && targets
+                            .iter()
+                            .any(|pattern| pattern.matches_within(&tie.target))
+                })
+            })
+            && self.without_related.iter().all(|(relation, targets)| {
+                !declaration.relations.iter().any(|tie| {
                     tie.relation == *relation
                         && targets
                             .iter()
@@ -102,6 +124,10 @@ pub(crate) fn prepare_with<'c>(
         .named
         .as_ref()
         .map(|globs| setup.names(globs, Role::Name, true));
+    let except_named = items
+        .except_named
+        .as_ref()
+        .map(|globs| setup.names(globs, Role::NameException, true));
     let kinds = items.kinds.as_deref();
     if let Some(kinds) = kinds {
         setup.item_kinds(kinds);
@@ -118,17 +144,33 @@ pub(crate) fn prepare_with<'c>(
             (related.relation.as_str(), paths)
         })
         .collect();
+    let without_related: Vec<_> = items
+        .without_related
+        .iter()
+        .map(|related| {
+            let paths =
+                setup.related_with_role(&related.relation, &related.any_of, Role::ExcludedRelated);
+            (related.relation.as_str(), paths)
+        })
+        .collect();
     let modifiers = items.modifiers.as_deref();
     if let Some(modifiers) = modifiers {
         setup.modifiers(modifiers, Role::Modifier);
     }
+    let without_modifiers = items.without_modifiers.as_deref();
+    if let Some(without_modifiers) = without_modifiers {
+        setup.modifiers(without_modifiers, Role::ExcludedModifier);
+    }
     let filter = Filter {
         named,
+        except_named,
         kinds,
         members: setup.facts().member_kinds.clone(),
         visibilities,
         related,
+        without_related,
         modifiers,
+        without_modifiers,
     };
     let checker = check.prepare(setup);
     Box::new(Selected { filter, checker })

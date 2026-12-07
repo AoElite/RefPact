@@ -157,6 +157,7 @@ Rule {
     must_not_contain  [marker]
     must_be_acyclic   { slices: none | [pattern] }
     must_be_independent     { slices: [pattern] }
+    must_only_be_entered_through { slices: [pattern], entries: [pattern] }
     must_be_used
     must_not_reach          { any_of [pattern], unverified [pattern] }
     must_be_reachable_from  { roots: [pattern] }
@@ -164,13 +165,17 @@ Rule {
     must_only_be_used_by    { users: [pattern] }
     must_not_exceed_lines   { lines: number }
     custom                  a check of the user (section 4.15)
-    items                   { named: none | [glob], kinds: none | [item kind],
+    items                   { named: none | [glob], except_named: none | [glob],
+                              kinds: none | [item kind],
                               visibilities: none | [visibility],
                               related: [{ relation, any_of: [pattern] }],
+                              without_related: [{ relation, any_of: [pattern] }],
                               modifiers: none | [modifier],
+                              without_modifiers: none | [modifier],
                               must: not_exist | reside_in [pattern] | be_named [glob]
                                     | have { relation, any_of: [pattern] }
                                     | have_modifier [modifier]
+                                    | have_visibility [visibility]
                                     | not_use { any_of [pattern], unverified [pattern] }
                                     | only_use { any_of [pattern], unverified [pattern] }
                                     | not_exceed_lines number
@@ -294,6 +299,27 @@ in section 4.2. One fact gives at most one violation.
 A unit that is not selected is in no slice: it may use the slices, and the slices may use it.
 This is how a shared part is left out.
 
+### 4.6a `must_only_be_entered_through`
+
+The rule enforces slice encapsulation: code outside a slice `S` may refer only to designated
+*entry* units of `S`. Slices are those of section 4.5, and `entries` is a list of unit patterns
+matched exactly against the units of the fact set.
+
+A reference fact violates the rule when checks 2 to 4 of section 4.2 are true and at least one
+path in `[target, aliases...]` has an owner `O` such that:
+
+1. `O` is a selected unit that belongs to some slice `S`.
+2. `O` does not match any pattern of `entries`.
+3. The fact's unit is not a selected unit in the same slice `S` (either it is unselected, has no
+   slice, or belongs to a different slice).
+4. No path in `[target, aliases...]` has an owner in the same slice `S` that matches `entries`
+   (entering a slice through an entry barrel or re-exporting module is allowed even when a
+   resolved alias points to an internal unit of `S`).
+
+The violation reports the first such path, with `written` as in section 4.2. One fact gives at
+most one violation. A rule whose `entries` pattern matches nothing, or whose `slices` have no
+non-entry selected units, is an error (section 5).
+
 ### 4.7 `must_be_used`
 
 The *subtree* of a unit `U` is the set of units that `U` is a prefix of. `U` is in its own
@@ -386,14 +412,17 @@ A declaration is *selected* when all of these are true:
 
 1. Its unit is selected by the subjects.
 2. None of its tags is in `ignore_tags`.
-3. `named` is `none`, or a glob of `named` matches its name.
+3. `named` is `none`, or a glob of `named` matches its name; and no glob of `except_named`
+   matches its name.
 4. `kinds` is `none` and its kind is not in the fact set's `member_kinds`, or its kind is
    in `kinds`. A member, such as a field or a method of a type, is thus selected only by a
    rule that names its kind.
 5. `visibilities` is `none`, or its visibility is in `visibilities`.
 6. For each entry of `related`, it has a relation whose `relation` is that of the entry and
-   whose target a pattern of the entry's `any_of` matches within.
-7. `modifiers` is `none`, or one of its modifiers is in `modifiers`.
+   whose target a pattern of the entry's `any_of` matches within; and for each entry of
+   `without_related`, it has no matching relation.
+7. `modifiers` is `none`, or one of its modifiers is in `modifiers`; and none of its modifiers
+   is in `without_modifiers`.
 
 Each selected declaration that does not meet `must` gives one violation:
 
@@ -402,6 +431,7 @@ Each selected declaration that does not meet `must` gives one violation:
 - `be_named`: a glob matches its name.
 - `have`: it has a relation as in check 6, with the relation and the patterns of `have`.
 - `have_modifier`: one of its modifiers is in the list.
+- `have_visibility`: its visibility is in the list.
 
 Within a list, the patterns form a union. The filters 3 to 7 each narrow the selection, as a
 filter does; a pattern that matches nothing is still an error, so a filter cannot select
@@ -533,7 +563,8 @@ and the constraint of the rule is not evaluated.
 
 **Graph.** The graph is that of section 4.5, with the subjects, the filters and the
 exemptions of the rule. The slices are those of the constraint when it is `must_be_acyclic`
-with `slices` or `must_be_independent`, and there are none otherwise. A *cycle node* is a
+with `slices`, `must_be_independent`, or `must_only_be_entered_through`, and there are none
+otherwise. A *cycle node* is a
 node in a tangle, and a *cycle edge* is an edge between two nodes of one tangle. The cycle
 nodes and the cycle edges are *marked*.
 
@@ -774,18 +805,22 @@ Each file in `cases/` is one object:
     "must_not_contain": [marker, ...]
     "must_be_acyclic": { "slices": [pattern, ...] }            (the key is optional)
     "must_be_independent": { "slices": [pattern, ...] }
+    "must_only_be_entered_through": { "slices": [pattern, ...], "entries": [pattern, ...] }
     "must_be_used": {}
     "must_not_reach": { "any_of": [...], "unverified": [...] } (each key optional)
     "must_be_reachable_from": { "roots": [pattern, ...] }
     "must_be_in": { "places": [pattern, ...] }
     "must_only_be_used_by": { "users": [pattern, ...] }
     "must_not_exceed_lines": { "lines": number }
-    "items": { "named": [glob, ...], "kinds": [...], "visibilities": [...],
+    "items": { "named": [glob, ...], "except_named": [glob, ...], "kinds": [...],
+               "visibilities": [...],
                "related": [{ "relation": "...", "any_of": [pattern, ...] }, ...],
-               "modifiers": [...],
+               "without_related": [{ "relation": "...", "any_of": [pattern, ...] }, ...],
+               "modifiers": [...], "without_modifiers": [...],
                "must": "not_exist" | { "reside_in": [pattern, ...] } | { "be_named": [glob, ...] }
                        | { "have": { "relation": "...", "any_of": [pattern, ...] } }
                        | { "have_modifier": [modifier, ...] }
+                       | { "have_visibility": [visibility, ...] }
                        | { "not_use": { "any_of": [...], "unverified": [...] } }
                        | { "only_use": { "any_of": [...], "unverified": [...] } }
                        | { "not_exceed_lines": number } }
@@ -841,8 +876,8 @@ A violation has the key `(rule, unit, what)`:
   separator of the fact set, unless the front end has its own print for paths. The same
   holds for the other paths of a key.
 - `what` is one of:
-  - `uses <kind> <target>` for `must_not_use`, `must_only_use`, `must_be_independent` and
-    `must_only_be_used_by`, with the target joined;
+  - `uses <kind> <target>` for `must_not_use`, `must_only_use`, `must_be_independent`,
+    `must_only_be_entered_through` and `must_only_be_used_by`, with the target joined;
   - `contains <marker>`;
   - `unused` for `must_be_used`;
   - `reaches <target>` for `must_not_reach`, with the `target` of `end` joined;

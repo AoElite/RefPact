@@ -169,8 +169,8 @@ fn fact(reader: &mut Reader<'_>) -> Read<Fact> {
 }
 
 /// What a fact observed: a reference or a marker.
-fn observation(reader: &mut Reader<'_>) -> Read<What> {
-    let mut kind_of_fact: Option<String> = None;
+fn observation<'t>(reader: &mut Reader<'t>) -> Read<What> {
+    let mut kind_of_fact: Option<Cow<'t, str>> = None;
     let mut target = None;
     let mut aliases = Vec::new();
     let mut kind = None;
@@ -192,7 +192,7 @@ fn observation(reader: &mut Reader<'_>) -> Read<What> {
                     at("properties", reader.fields(each))?;
                 }
             }
-            "type" => kind_of_fact = Some(at("type", reader.text().map(owned))?),
+            "type" => kind_of_fact = Some(at("type", reader.text())?),
             "target" => target = Some(at("target", strings(reader))?),
             "aliases" => aliases = at("aliases", optional_list(reader, strings))?,
             "kind" => kind = Some(at("kind", reader.text().map(owned))?),
@@ -213,7 +213,7 @@ fn observation(reader: &mut Reader<'_>) -> Read<What> {
         }
         Ok(())
     })?;
-    match required(kind_of_fact, "type")?.as_str() {
+    match required(kind_of_fact, "type")?.as_ref() {
         "reference" => Ok(What::Reference(Reference {
             target: required(target, "target")?,
             aliases,

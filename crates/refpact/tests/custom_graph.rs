@@ -431,7 +431,9 @@ fn a_check_counts_the_users_of_a_module_and_its_instability() {
                 scope
                     .subjects()
                     .filter_map(|unit| {
-                        let (uses, users) = (graph.edges(unit).len(), users[unit]);
+                        let incoming = graph.incoming(unit);
+                        assert_eq!(incoming.len(), users[unit]);
+                        let (uses, users) = (graph.edges(unit).len(), incoming.len());
                         // The share of the uses of other modules among all uses of the module.
                         let instability = uses as f64 / (uses + users).max(1) as f64;
                         (users > most_users && instability >= 0.5).then(|| {

@@ -22,8 +22,7 @@ fn api_uses_db() -> refpact::Rule {
         .must_not_use(any_of(["crate::db"]))
 }
 
-mod support;
-use support::Removed;
+use crate::support::Removed;
 
 #[test]
 fn a_warning_passes_with_its_violations() {

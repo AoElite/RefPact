@@ -1,5 +1,8 @@
 //! Baselines: violations that a project accepts for now (SPEC section 7).
 
+use std::fmt::Write as _;
+
+use crate::index::FastMap;
 use crate::report::PathFormat;
 use crate::violation::{Detail, Violation};
 
@@ -83,12 +86,14 @@ pub fn parse_baseline(text: &str) -> Result<Vec<BaselineEntry>, BaselineError> {
 pub fn format_baseline(entries: &[BaselineEntry]) -> String {
     let mut sorted = entries.to_vec();
     sorted.sort();
-    let mut text = HEADER.to_owned();
+    let mut text = String::with_capacity(HEADER.len() + sorted.len() * 64);
+    text.push_str(HEADER);
     for entry in &sorted {
-        text.push_str(&format!(
-            "{}\t{}\t{}\t{}\n",
+        let _ = writeln!(
+            text,
+            "{}\t{}\t{}\t{}",
             entry.rule, entry.unit, entry.what, entry.count
-        ));
+        );
     }
     text
 }
@@ -106,10 +111,11 @@ pub fn render_stale(rule: &str, file: &str, entries: &[StaleEntry]) -> String {
         } else {
             ""
         };
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "\n  {}: {} (the baseline accepts {of}{}, the code has {of}{})",
             entry.unit, entry.what, entry.count, entry.found
-        ));
+        );
     }
     text.push_str("\nRun the tests with REFPACT_BASELINE=update to write the baseline again.");
     text
@@ -204,22 +210,22 @@ fn accepted_tangle(count: u32, size: usize) -> String {
 
 /// One entry for each key of the violations, with what the violations that have it count for.
 pub fn baseline_entries(violations: &[Violation], format: &PathFormat) -> Vec<BaselineEntry> {
-    let mut entries: Vec<BaselineEntry> = Vec::new();
+    let mut by_key: FastMap<(String, String, String), u32> = FastMap::default();
     for violation in violations {
         let (unit, what) = baseline_key(violation, format);
-        match entries
-            .iter_mut()
-            .find(|entry| entry.rule == violation.rule && entry.unit == unit && entry.what == what)
-        {
-            Some(entry) => entry.count = entry.count.saturating_add(weight(violation)),
-            None => entries.push(BaselineEntry {
-                rule: violation.rule.clone(),
-                unit,
-                what,
-                count: weight(violation),
-            }),
-        }
+        let key = (violation.rule.clone(), unit, what);
+        let count = by_key.entry(key).or_insert(0);
+        *count = count.saturating_add(weight(violation));
     }
+    let mut entries: Vec<BaselineEntry> = by_key
+        .into_iter()
+        .map(|((rule, unit, what), count)| BaselineEntry {
+            rule,
+            unit,
+            what,
+            count,
+        })
+        .collect();
     entries.sort();
     entries
 }
@@ -233,63 +239,59 @@ pub fn apply_baseline(
 ) -> Applied {
     // The allowance of each key, in the order in which the keys first occur.
     let mut allowances: Vec<(&str, &str, u32)> = Vec::new();
+    let mut allowance_index: FastMap<(&str, &str), usize> = FastMap::default();
     for entry in baseline.iter().filter(|entry| entry.rule == rule) {
-        match allowances
-            .iter_mut()
-            .find(|(unit, what, _)| *unit == entry.unit && *what == entry.what)
-        {
-            Some(allowance) => allowance.2 = allowance.2.saturating_add(entry.count),
-            None => allowances.push((&entry.unit, &entry.what, entry.count)),
+        let key = (entry.unit.as_str(), entry.what.as_str());
+        if let Some(&index) = allowance_index.get(&key) {
+            allowances[index].2 = allowances[index].2.saturating_add(entry.count);
+        } else {
+            allowance_index.insert(key, allowances.len());
+            allowances.push((entry.unit.as_str(), entry.what.as_str(), entry.count));
         }
     }
     let keys: Vec<(String, String)> = violations
         .iter()
         .map(|violation| baseline_key(violation, format))
         .collect();
-    let found = |unit: &str, what: &str| {
-        keys.iter()
-            .zip(&violations)
-            .filter(|((key_unit, key_what), _)| key_unit == unit && key_what == what)
-            .map(|(_, violation)| weight(violation))
-            .fold(0u32, u32::saturating_add)
-    };
-    let accepted = |unit: &str, what: &str| {
-        allowances
-            .iter()
-            .any(|(allowed_unit, allowed_what, count)| {
-                *allowed_unit == unit && *allowed_what == what && found(unit, what) <= *count
-            })
-    };
+    let mut found_counts: FastMap<(&str, &str), u32> = FastMap::default();
+    for ((unit, what), violation) in keys.iter().zip(&violations) {
+        let total = found_counts
+            .entry((unit.as_str(), what.as_str()))
+            .or_insert(0);
+        *total = total.saturating_add(weight(violation));
+    }
+    let found = |unit: &str, what: &str| found_counts.get(&(unit, what)).copied().unwrap_or(0);
 
     let stale = allowances
         .iter()
-        .filter(|(unit, what, count)| found(unit, what) < *count)
-        .map(|(unit, what, count)| StaleEntry {
-            unit: (*unit).to_owned(),
-            what: (*what).to_owned(),
-            count: *count,
-            found: found(unit, what),
+        .filter_map(|&(unit, what, count)| {
+            let have = found(unit, what);
+            (have < count).then(|| StaleEntry {
+                unit: unit.to_owned(),
+                what: what.to_owned(),
+                count,
+                found: have,
+            })
         })
         .collect();
     let remaining = violations
         .iter()
         .zip(&keys)
-        .filter(|(_, (unit, what))| !accepted(unit, what))
-        .map(|(violation, (unit, what))| {
+        .filter_map(|(violation, (unit, what))| {
+            let key = (unit.as_str(), what.as_str());
+            let allowance = allowance_index.get(&key).map(|&index| allowances[index].2);
+            if allowance.is_some_and(|count| found(unit, what) <= count) {
+                return None;
+            }
             let mut violation = violation.clone();
-            let allowance = allowances.iter().find(|(allowed_unit, allowed_what, _)| {
-                allowed_unit == unit && allowed_what == what
-            });
-            if let (Detail::Cycle { size, .. }, Some((_, _, count))) =
-                (&violation.detail, allowance)
-            {
-                let said = accepted_tangle(*count, *size);
+            if let (Detail::Cycle { size, .. }, Some(count)) = (&violation.detail, allowance) {
+                let said = accepted_tangle(count, *size);
                 violation.note = Some(match violation.note.take() {
                     Some(note) => format!("{note}, {said}"),
                     None => said,
                 });
             }
-            violation
+            Some(violation)
         })
         .collect();
     Applied { remaining, stale }

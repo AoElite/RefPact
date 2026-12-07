@@ -66,6 +66,21 @@ export interface Filters<Self> {
   ignoringTypeImports(): Self;
 
   /**
+   * Leaves out code in test files (projects loaded with `testFiles`).
+   */
+  exceptInTestCode(): Self;
+
+  /**
+   * Leaves out code in `"use client"` files (projects loaded with `directives: true`).
+   */
+  exceptInClientCode(): Self;
+
+  /**
+   * Leaves out code in `"use server"` files (projects loaded with `directives: true`).
+   */
+  exceptInServerCode(): Self;
+
+  /**
    * The imports from these files of these targets are not seen: one known import that is
    * allowed. The files are a selection as in `files(..)`: `anyOf(..)`, `all()`,
    * `allExcept(..)` or `anyOf(..).except(..)`. The targets are as in `mustNotImport`. For a
@@ -118,6 +133,15 @@ const methods: Filters<unknown> & ThisType<Filtered<unknown>> = {
   },
   ignoringTypeImports() {
     return this.filtered(about((rule) => except(rule, ["import-type", "export-type-from"])));
+  },
+  exceptInTestCode() {
+    return this.filtered(about((rule) => ({ ...rule, ignoreTags: [...(rule.ignoreTags ?? []), "test"] })));
+  },
+  exceptInClientCode() {
+    return this.filtered(about((rule) => ({ ...rule, ignoreTags: [...(rule.ignoreTags ?? []), "use-client"] })));
+  },
+  exceptInServerCode() {
+    return this.filtered(about((rule) => ({ ...rule, ignoreTags: [...(rule.ignoreTags ?? []), "use-server"] })));
   },
   ignoringImport(from, to) {
     // Without the types, anything gets here: packages as the files, or a selection as the targets.

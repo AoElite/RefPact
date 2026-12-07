@@ -2,8 +2,7 @@
 
 use refpact::{Crate, LoadError, Workspace};
 
-mod support;
-use support::Removed;
+use crate::support::Removed;
 
 fn modules(krate: &Crate) -> Vec<String> {
     krate.modules().collect()

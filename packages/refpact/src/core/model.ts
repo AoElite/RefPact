@@ -209,6 +209,7 @@ export type Include =
  * - `must-not-contain`: the units must not contain one of the markers.
  * - `must-be-acyclic`: the references between the units, or between the slices, must not form a cycle.
  * - `must-be-independent`: no reference may lead from one slice to another slice.
+ * - `must-only-be-entered-through`: code outside a slice may only refer to it through one of its entry units.
  * - `must-be-used`: each unit must be referred to from outside itself and the units below it.
  * - `must-not-reach`: no chain of references may lead from the units to one of the targets.
  * - `must-be-reachable-from`: a chain of references must lead from one of the roots to each unit.
@@ -243,6 +244,13 @@ export type Constraint =
       readonly type: "must-be-independent";
       /** The patterns of the slices. An empty list is an error. */
       readonly slices: readonly RawPattern[];
+    }
+  | {
+      readonly type: "must-only-be-entered-through";
+      /** The patterns of the slices. An empty list is an error. */
+      readonly slices: readonly RawPattern[];
+      /** The patterns of the entry units of the slices, which match units exactly. An empty list is an error. */
+      readonly entries: readonly RawPattern[];
     }
   | { readonly type: "must-be-used" }
   | {
@@ -291,14 +299,20 @@ export interface CustomConstraint {
 export interface Items {
   /** Absent: any name. Otherwise a glob must match the name. An empty list is an error. */
   readonly named?: readonly string[];
+  /** Absent: no excluded names. Otherwise no glob may match the name. An empty list is an error. */
+  readonly exceptNamed?: readonly string[];
   /** Absent: any kind. An empty list is an error. */
   readonly kinds?: readonly string[];
   /** Absent: any visibility. An empty list is an error. */
   readonly visibilities?: readonly string[];
   /** The relations that the item must have, each to one of its paths. Absent or empty: any. */
   readonly related?: readonly Related[];
+  /** The relations that the item must not have to any of their paths. Absent or empty: none. */
+  readonly withoutRelated?: readonly Related[];
   /** Absent: any modifiers. Otherwise the item must have one of these. An empty list is an error. */
   readonly modifiers?: readonly string[];
+  /** Absent: no excluded modifiers. Otherwise the item must not have any of these. An empty list is an error. */
+  readonly withoutModifiers?: readonly string[];
   /** What each selected declaration must meet. */
   readonly must: Demand;
 }
@@ -341,6 +355,12 @@ export type Demand =
       readonly type: "have-modifier";
       /** The modifiers. An empty list is an error. */
       readonly modifiers: readonly string[];
+    }
+  | {
+      /** The item must have one of the visibilities. */
+      readonly type: "have-visibility";
+      /** The visibilities. An empty list is an error. */
+      readonly visibilities: readonly string[];
     }
   | {
       /** No reference inside the item may lead to one of the targets (SPEC 4.12). */

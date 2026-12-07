@@ -104,11 +104,7 @@ impl Session {
                     .as_ref()
                     .ok_or("the fact set was dropped")?;
                 match facts.evaluate(&rule) {
-                    Ok(violations) => object([
-                        ("ok", Value::Bool(true)),
-                        ("violations", list_of(&violations, violation_value)),
-                    ])
-                    .to_text(),
+                    Ok(violations) => violations_answer(&violations),
                     Err(errors) => errors_answer(&errors),
                 }
             }
@@ -249,11 +245,7 @@ impl Session {
                 let entries = get(&request, "entries", |value| list(value, entry))?;
                 let format = get(&request, "format", path_format)?;
                 let applied = apply_baseline(&rule, violations, &entries, &format);
-                object([
-                    ("remaining", list_of(&applied.remaining, violation_value)),
-                    ("stale", list_of(&applied.stale, stale_value)),
-                ])
-                .to_text()
+                applied_answer(&applied.remaining, &applied.stale)
             }
             "format-baseline" => {
                 let entries = get(&request, "entries", |value| list(value, entry))?;
@@ -504,6 +496,10 @@ fn constraint(value: &Value) -> Read<Constraint> {
         "must-not-contain" => Constraint::MustNotContain(get(value, "markers", strings)?),
         "must-be-acyclic" => Constraint::MustBeAcyclic(optional(value, "slices", patterns)?),
         "must-be-independent" => Constraint::MustBeIndependent(get(value, "slices", patterns)?),
+        "must-only-be-entered-through" => Constraint::MustOnlyBeEnteredThrough {
+            slices: get(value, "slices", patterns)?,
+            entries: get(value, "entries", patterns)?,
+        },
         "must-be-used" => Constraint::MustBeUsed,
         "must-not-reach" => Constraint::MustNotReach(get(value, "targets", targets)?),
         "must-be-reachable-from" => Constraint::MustBeReachableFrom(get(value, "roots", patterns)?),
@@ -517,6 +513,7 @@ fn constraint(value: &Value) -> Read<Constraint> {
                 "be-named" => Demand::BeNamed(get(must, "names", strings)?),
                 "have" => Demand::Have(related(must)?),
                 "have-modifier" => Demand::HaveModifier(get(must, "modifiers", strings)?),
+                "have-visibility" => Demand::HaveVisibility(get(must, "visibilities", strings)?),
                 "not-use" => Demand::NotUse(get(must, "targets", targets)?),
                 "only-use" => Demand::OnlyUse(get(must, "targets", targets)?),
                 "not-exceed-lines" => Demand::NotExceedLines(get(must, "lines", whole)?),
@@ -536,10 +533,13 @@ const CUSTOM: &str = "a custom check is evaluated with `select`";
 fn items_with(value: &Value, must: impl Fn(&Value) -> Read<Demand>) -> Read<Items> {
     Ok(Items {
         named: optional(value, "named", strings)?,
+        except_named: optional(value, "exceptNamed", strings)?,
         kinds: optional(value, "kinds", strings)?,
         visibilities: optional(value, "visibilities", strings)?,
         related: list_or_empty(value, "related", related)?,
+        without_related: list_or_empty(value, "withoutRelated", related)?,
         modifiers: optional(value, "modifiers", strings)?,
+        without_modifiers: optional(value, "withoutModifiers", strings)?,
         must: get(value, "must", must)?,
     })
 }
@@ -701,28 +701,67 @@ fn number(value: impl TryInto<u32>) -> Value<'static> {
     Value::Number(f64::from(value.try_into().unwrap_or(u32::MAX)))
 }
 
-fn path_value(path: &[String]) -> Value<'_> {
-    Value::Array(path.iter().map(|segment| borrowed(segment)).collect())
-}
-
 fn list_of<'a, T>(items: &'a [T], write: impl Fn(&'a T) -> Value<'a>) -> Value<'a> {
     Value::Array(items.iter().map(write).collect())
 }
 
-fn step_value(step: &Step) -> Value<'_> {
-    object([
-        ("from", path_value(&step.from)),
-        ("to", path_value(&step.to)),
-        ("file", borrowed(&step.file)),
-        ("line", number(step.line)),
-        ("column", number(step.column)),
-        ("target", path_value(&step.target)),
-        ("kind", borrowed(&step.kind)),
-    ])
+fn write_path(path: &[String], text: &mut String) {
+    text.push('[');
+    for (index, segment) in path.iter().enumerate() {
+        if index > 0 {
+            text.push(',');
+        }
+        json::write_string(segment, text);
+    }
+    text.push(']');
 }
 
-fn violation_value(violation: &Violation) -> Value<'_> {
-    let detail = match &violation.detail {
+fn write_step(step: &Step, text: &mut String) {
+    text.push_str(r#"{"from":"#);
+    write_path(&step.from, text);
+    text.push_str(r#","to":"#);
+    write_path(&step.to, text);
+    text.push_str(r#","file":"#);
+    json::write_string(&step.file, text);
+    text.push_str(r#","line":"#);
+    json::write_u32(step.line, text);
+    text.push_str(r#","column":"#);
+    json::write_u32(step.column, text);
+    text.push_str(r#","target":"#);
+    write_path(&step.target, text);
+    text.push_str(r#","kind":"#);
+    json::write_string(&step.kind, text);
+    text.push('}');
+}
+
+fn write_steps(steps: &[Step], text: &mut String) {
+    text.push('[');
+    for (index, step) in steps.iter().enumerate() {
+        if index > 0 {
+            text.push(',');
+        }
+        write_step(step, text);
+    }
+    text.push(']');
+}
+
+fn write_violation(violation: &Violation, text: &mut String) {
+    text.push_str(r#"{"rule":"#);
+    json::write_string(&violation.rule, text);
+    text.push_str(r#","unit":"#);
+    write_path(&violation.unit, text);
+    text.push_str(r#","file":"#);
+    json::write_string(&violation.file, text);
+    text.push_str(r#","line":"#);
+    json::write_u32(violation.line, text);
+    text.push_str(r#","column":"#);
+    json::write_u32(violation.column, text);
+    if let Some(note) = &violation.note {
+        text.push_str(r#","note":"#);
+        json::write_string(note, text);
+    }
+    text.push_str(r#","detail":{"type":"#);
+    match &violation.detail {
         Detail::Uses {
             item,
             target,
@@ -730,89 +769,132 @@ fn violation_value(violation: &Violation) -> Value<'_> {
             kind,
             certainty,
         } => {
-            let mut fields = vec![(Cow::Borrowed("type"), borrowed("uses"))];
+            text.push_str(r#""uses""#);
             if let Some(item) = item {
-                fields.push((Cow::Borrowed("item"), path_value(item)));
+                text.push_str(r#","item":"#);
+                write_path(item, text);
             }
-            fields.push((Cow::Borrowed("target"), path_value(target)));
+            text.push_str(r#","target":"#);
+            write_path(target, text);
             if let Some(written) = written {
-                fields.push((Cow::Borrowed("written"), path_value(written)));
+                text.push_str(r#","written":"#);
+                write_path(written, text);
             }
-            fields.push((Cow::Borrowed("kind"), borrowed(kind)));
-            fields.push((Cow::Borrowed("certainty"), borrowed(certainty.as_str())));
-            Value::Object(fields)
+            text.push_str(r#","kind":"#);
+            json::write_string(kind, text);
+            text.push_str(r#","certainty":"#);
+            json::write_string(certainty.as_str(), text);
         }
         Detail::Contains { marker } => {
-            object([("type", borrowed("contains")), ("marker", borrowed(marker))])
+            text.push_str(r#""contains","marker":"#);
+            json::write_string(marker, text);
         }
-        Detail::Cycle { steps, size } => object([
-            ("type", borrowed("cycle")),
-            ("steps", list_of(steps, step_value)),
-            ("size", number(*size)),
-        ]),
-        Detail::Unused => object([("type", borrowed("unused"))]),
-        Detail::Reaches { steps, end } => object([
-            ("type", borrowed("reaches")),
-            ("steps", list_of(steps, step_value)),
-            (
-                "end",
-                object([
-                    ("unit", path_value(&end.unit)),
-                    ("file", borrowed(&end.file)),
-                    ("line", number(end.line)),
-                    ("column", number(end.column)),
-                    ("target", path_value(&end.target)),
-                    ("kind", borrowed(&end.kind)),
-                ]),
-            ),
-        ]),
-        Detail::Unreachable => object([("type", borrowed("unreachable"))]),
-        Detail::Outside => object([("type", borrowed("outside"))]),
-        Detail::Item { item, kind } => object([
-            ("type", borrowed("item")),
-            ("item", path_value(item)),
-            ("kind", borrowed(kind)),
-        ]),
+        Detail::Cycle { steps, size } => {
+            text.push_str(r#""cycle","steps":"#);
+            write_steps(steps, text);
+            text.push_str(r#","size":"#);
+            json::write_usize(*size, text);
+        }
+        Detail::Unused => text.push_str(r#""unused""#),
+        Detail::Reaches { steps, end } => {
+            text.push_str(r#""reaches","steps":"#);
+            write_steps(steps, text);
+            text.push_str(r#","end":{"unit":"#);
+            write_path(&end.unit, text);
+            text.push_str(r#","file":"#);
+            json::write_string(&end.file, text);
+            text.push_str(r#","line":"#);
+            json::write_u32(end.line, text);
+            text.push_str(r#","column":"#);
+            json::write_u32(end.column, text);
+            text.push_str(r#","target":"#);
+            write_path(&end.target, text);
+            text.push_str(r#","kind":"#);
+            json::write_string(&end.kind, text);
+            text.push('}');
+        }
+        Detail::Unreachable => text.push_str(r#""unreachable""#),
+        Detail::Outside => text.push_str(r#""outside""#),
+        Detail::Item { item, kind } => {
+            text.push_str(r#""item","item":"#);
+            write_path(item, text);
+            text.push_str(r#","kind":"#);
+            json::write_string(kind, text);
+        }
         Detail::TooLong {
             item,
             kind,
             lines,
             limit,
         } => {
-            let mut fields = vec![(Cow::Borrowed("type"), borrowed("too-long"))];
+            text.push_str(r#""too-long""#);
             if let Some(item) = item {
-                fields.push((Cow::Borrowed("item"), path_value(item)));
+                text.push_str(r#","item":"#);
+                write_path(item, text);
             }
             if let Some(kind) = kind {
-                fields.push((Cow::Borrowed("kind"), borrowed(kind)));
+                text.push_str(r#","kind":"#);
+                json::write_string(kind, text);
             }
-            fields.push((Cow::Borrowed("lines"), number(*lines)));
-            fields.push((Cow::Borrowed("limit"), number(*limit)));
-            Value::Object(fields)
+            text.push_str(r#","lines":"#);
+            json::write_u32(*lines, text);
+            text.push_str(r#","limit":"#);
+            json::write_u32(*limit, text);
         }
         Detail::Custom { message, key } => {
-            let mut fields = vec![
-                (Cow::Borrowed("type"), borrowed("custom")),
-                (Cow::Borrowed("message"), borrowed(message)),
-            ];
+            text.push_str(r#""custom","message":"#);
+            json::write_string(message, text);
             if let Some(key) = key {
-                fields.push((Cow::Borrowed("key"), borrowed(key)));
+                text.push_str(r#","key":"#);
+                json::write_string(key, text);
             }
-            Value::Object(fields)
         }
-    };
-    let mut fields = vec![
-        (Cow::Borrowed("rule"), borrowed(&violation.rule)),
-        (Cow::Borrowed("unit"), path_value(&violation.unit)),
-        (Cow::Borrowed("file"), borrowed(&violation.file)),
-        (Cow::Borrowed("line"), number(violation.line)),
-        (Cow::Borrowed("column"), number(violation.column)),
-    ];
-    if let Some(note) = &violation.note {
-        fields.push((Cow::Borrowed("note"), borrowed(note)));
     }
-    fields.push((Cow::Borrowed("detail"), detail));
-    Value::Object(fields)
+    text.push_str("}}");
+}
+
+fn write_violations(violations: &[Violation], text: &mut String) {
+    text.push('[');
+    for (index, violation) in violations.iter().enumerate() {
+        if index > 0 {
+            text.push(',');
+        }
+        write_violation(violation, text);
+    }
+    text.push(']');
+}
+
+/// The answer of `evaluate` when the rule is valid: `{ ok: true, violations }`.
+/// Written directly to avoid allocating a JSON tree for every violation.
+fn violations_answer(violations: &[Violation]) -> String {
+    let mut text = String::with_capacity(32 + violations.len() * 192);
+    text.push_str(r#"{"ok":true,"violations":"#);
+    write_violations(violations, &mut text);
+    text.push('}');
+    text
+}
+
+fn applied_answer(remaining: &[Violation], stale: &[StaleEntry]) -> String {
+    let mut text = String::with_capacity(32 + remaining.len() * 192 + stale.len() * 80);
+    text.push_str(r#"{"remaining":"#);
+    write_violations(remaining, &mut text);
+    text.push_str(r#","stale":["#);
+    for (index, entry) in stale.iter().enumerate() {
+        if index > 0 {
+            text.push(',');
+        }
+        text.push_str(r#"{"unit":"#);
+        json::write_string(&entry.unit, &mut text);
+        text.push_str(r#","what":"#);
+        json::write_string(&entry.what, &mut text);
+        text.push_str(r#","count":"#);
+        json::write_u32(entry.count, &mut text);
+        text.push_str(r#","found":"#);
+        json::write_u32(entry.found, &mut text);
+        text.push('}');
+    }
+    text.push_str("]}");
+    text
 }
 
 /// The answer of a request about a rule that cannot be evaluated: `{ ok: false, errors }`.
@@ -841,15 +923,6 @@ fn entry_value(entry: &BaselineEntry) -> Value<'_> {
         ("unit", borrowed(&entry.unit)),
         ("what", borrowed(&entry.what)),
         ("count", number(entry.count)),
-    ])
-}
-
-fn stale_value(entry: &StaleEntry) -> Value<'_> {
-    object([
-        ("unit", borrowed(&entry.unit)),
-        ("what", borrowed(&entry.what)),
-        ("count", number(entry.count)),
-        ("found", number(entry.found)),
     ])
 }
 

@@ -2,6 +2,7 @@
 //! or a set of layers, and the references between them after the filters and the exemptions.
 
 use std::cell::RefCell;
+use std::fmt::Write as _;
 
 use crate::check::{Check, Checker, Scope, Setup};
 use crate::error::{Role, RuleError};
@@ -202,16 +203,22 @@ fn graph_picture(graph: &Graph<'_>, format: &PathFormat) -> Picture {
 /// The picture of the layers: the uses that the layers forbid are marked.
 fn layer_picture(scope: &Scope<'_>, layers: &[DiagramLayer], patterns: &[Vec<Pattern>]) -> Picture {
     let units = &scope.facts().units;
-    let layer_of = |unit: usize| {
-        if !scope.selects(unit) {
-            return None;
-        }
-        let matches =
-            |list: &Vec<Pattern>| list.iter().any(|pattern| pattern.matches(&units[unit]));
-        patterns.iter().position(matches)
-    };
+    let layer_of_unit: Vec<Option<usize>> = (0..units.len())
+        .map(|unit| {
+            if !scope.selects(unit) {
+                return None;
+            }
+            let matches =
+                |list: &Vec<Pattern>| list.iter().any(|pattern| pattern.matches(&units[unit]));
+            patterns.iter().position(matches)
+        })
+        .collect();
     let mut edges = Vec::new();
-    for (from, list) in scope.edges(layers.len(), layer_of).iter().enumerate() {
+    for (from, list) in scope
+        .edges(layers.len(), |unit| layer_of_unit[unit])
+        .iter()
+        .enumerate()
+    {
         for edge in list {
             let forbidden = layers[from].must_not_use.contains(&edge.to);
             edges.push((from, edge.to, forbidden));
@@ -227,47 +234,60 @@ fn layer_picture(scope: &Scope<'_>, layers: &[DiagramLayer], patterns: &[Vec<Pat
 
 /// A Mermaid flowchart, with the name of the rule as its title.
 fn mermaid(name: &str, picture: &Picture) -> String {
-    let mut text = format!(
+    let mut text = String::with_capacity(64 + picture.labels.len() * 32 + picture.edges.len() * 20);
+    let _ = write!(
+        text,
         "---\ntitle: \"{}\"\n---\nflowchart {}\n",
         name.replace('\\', "\\\\").replace('"', "\\\""),
         picture.direction
     );
     for (node, label) in picture.labels.iter().enumerate() {
-        text.push_str(&format!("    n{node}[\"{}\"]\n", mermaid_label(label)));
+        let _ = write!(text, "    n{node}[\"");
+        push_mermaid_label(&mut text, label);
+        text.push_str("\"]\n");
     }
     for &(from, to, _) in &picture.edges {
-        text.push_str(&format!("    n{from} --> n{to}\n"));
+        let _ = writeln!(text, "    n{from} --> n{to}");
     }
-    let marked: Vec<String> = (0..picture.labels.len())
-        .filter(|&node| picture.marked[node])
-        .map(|node| format!("n{node}"))
-        .collect();
-    if !marked.is_empty() {
-        text.push_str(&format!(
-            "    classDef cycle stroke:{MARK_COLOR},stroke-width:2px\n    class {} cycle\n",
-            marked.join(",")
-        ));
+    let mut first_marked = true;
+    for (node, &marked) in picture.marked.iter().enumerate() {
+        if marked {
+            if first_marked {
+                let _ = write!(
+                    text,
+                    "    classDef cycle stroke:{MARK_COLOR},stroke-width:2px\n    class "
+                );
+                first_marked = false;
+            } else {
+                text.push(',');
+            }
+            let _ = write!(text, "n{node}");
+        }
     }
-    let links: Vec<String> = picture
-        .edges
-        .iter()
-        .enumerate()
-        .filter(|(_, &(_, _, mark))| mark)
-        .map(|(number, _)| number.to_string())
-        .collect();
-    if !links.is_empty() {
-        text.push_str(&format!(
-            "    linkStyle {} stroke:{MARK_COLOR},stroke-width:2px\n",
-            links.join(",")
-        ));
+    if !first_marked {
+        text.push_str(" cycle\n");
+    }
+    let mut first_link = true;
+    for (number, &(_, _, mark)) in picture.edges.iter().enumerate() {
+        if mark {
+            if first_link {
+                text.push_str("    linkStyle ");
+                first_link = false;
+            } else {
+                text.push(',');
+            }
+            let _ = write!(text, "{number}");
+        }
+    }
+    if !first_link {
+        let _ = writeln!(text, " stroke:{MARK_COLOR},stroke-width:2px");
     }
     text
 }
 
-/// A label of a Mermaid node, which is in double quotes: Mermaid writes characters with a
+/// Appends a Mermaid node label, which is in double quotes: Mermaid writes characters with a
 /// meaning there as `#name;`.
-fn mermaid_label(text: &str) -> String {
-    let mut label = String::new();
+fn push_mermaid_label(label: &mut String, text: &str) {
     for char in text.chars() {
         match char {
             '#' => label.push_str("#35;"),
@@ -277,42 +297,70 @@ fn mermaid_label(text: &str) -> String {
             other => label.push(other),
         }
     }
+}
+
+#[cfg(test)]
+fn mermaid_label(text: &str) -> String {
+    let mut label = String::with_capacity(text.len());
+    push_mermaid_label(&mut label, text);
     label
 }
 
 /// A Graphviz digraph, with the name of the rule as its label.
 fn dot(name: &str, picture: &Picture) -> String {
-    let mut text = format!(
-        "digraph {{\n    label=\"{}\";\n    rankdir={};\n    node [shape=box];\n",
-        dot_text(name),
+    let mut text = String::with_capacity(96 + picture.labels.len() * 40 + picture.edges.len() * 24);
+    text.push_str("digraph {\n    label=\"");
+    push_dot_text(&mut text, name);
+    let _ = write!(
+        text,
+        "\";\n    rankdir={};\n    node [shape=box];\n",
         picture.direction
     );
     for (node, label) in picture.labels.iter().enumerate() {
         let color = if picture.marked[node] {
-            format!(", color=\"{MARK_COLOR}\"")
+            Some(MARK_COLOR)
         } else {
-            String::new()
+            None
         };
-        text.push_str(&format!(
-            "    n{node} [label=\"{}\"{color}];\n",
-            dot_text(label)
-        ));
+        let _ = write!(text, "    n{node} [label=\"");
+        push_dot_text(&mut text, label);
+        text.push('"');
+        if let Some(color) = color {
+            let _ = write!(text, ", color=\"{color}\"");
+        }
+        text.push_str("];\n");
     }
     for &(from, to, mark) in &picture.edges {
-        let color = if mark {
-            format!(" [color=\"{MARK_COLOR}\"]")
-        } else {
-            String::new()
-        };
-        text.push_str(&format!("    n{from} -> n{to}{color};\n"));
+        let _ = write!(text, "    n{from} -> n{to}");
+        if mark {
+            let _ = write!(text, " [color=\"{MARK_COLOR}\"]");
+        }
+        text.push_str(";\n");
     }
     text.push_str("}\n");
     text
 }
 
-/// Text in a DOT string in double quotes.
+/// Appends text in a DOT string in double quotes.
+fn push_dot_text(out: &mut String, text: &str) {
+    let bytes = text.as_bytes();
+    let mut run = 0;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if byte == b'\\' || byte == b'"' {
+            out.push_str(&text[run..index]);
+            out.push('\\');
+            out.push(byte as char);
+            run = index + 1;
+        }
+    }
+    out.push_str(&text[run..]);
+}
+
+#[cfg(test)]
 fn dot_text(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('"', "\\\"")
+    let mut out = String::with_capacity(text.len());
+    push_dot_text(&mut out, text);
+    out
 }
 
 #[cfg(test)]

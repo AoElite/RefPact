@@ -57,6 +57,8 @@ export interface CompilerProject {
   filesOf(symbol: TsSymbol): string[];
   /** True when the two are the same symbol. */
   same(a: TsSymbol, b: TsSymbol): boolean;
+  /** A key that is equal for two symbols iff {@link same} is true, for `Map` and `Set` lookups. */
+  symbolKey(symbol: TsSymbol): unknown;
   /**
    * The class, the interface or the enum that declares a member: a property, a method, an
    * accessor or an enum member. `undefined` for other symbols, and for a member of a type
@@ -112,10 +114,10 @@ const installed: Installed = { packageName, version: manifest.version, exports: 
 export const compilerVersion: string = installed.version;
 
 const major = Number(installed.version.split(".")[0]);
-if (major !== 6 && major !== 7) {
-  throw new Error(`refpact: TypeScript ${installed.version} is not supported. Install TypeScript 6 or 7.`);
+if (major !== 5 && major !== 6 && major !== 7) {
+  throw new Error(`refpact: TypeScript ${installed.version} is not supported. Install TypeScript 5, 6 or 7.`);
 }
-const backend: Backend = major === 6 ? await loadClassic(installed) : await loadNative(installed);
+const backend: Backend = major === 7 ? await loadNative(installed) : await loadClassic(installed);
 
 // The kinds that the front end reads. A compiler that does not have one of them is not one
 // that this code was written for, so that is an error here and not a silent miss later.
@@ -148,6 +150,7 @@ const KIND_NAMES = [
   "EnumMember",
   "EnumDeclaration",
   "ExportKeyword",
+  "ExpressionStatement",
   "ExtendsKeyword",
   "ForInStatement",
   "ForOfStatement",

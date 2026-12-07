@@ -247,6 +247,11 @@ pub fn render_error(error: &RuleError) -> String {
         Some(Role::RequiredModifier) => "required modifier",
         Some(Role::Layer) => "layer pattern",
         Some(Role::Property) => "property",
+        Some(Role::Entry) => "entry pattern",
+        Some(Role::NameException) => "name exception",
+        Some(Role::ExcludedModifier) => "excluded modifier",
+        Some(Role::ExcludedRelated) => "excluded related pattern",
+        Some(Role::RequiredVisibility) => "required visibility",
         None => "",
     };
     match error.code {

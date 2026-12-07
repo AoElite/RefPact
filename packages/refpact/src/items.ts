@@ -18,10 +18,13 @@ export interface Maker {
 
 interface Filters {
   readonly named?: readonly string[];
+  readonly exceptNamed?: readonly string[];
   readonly kinds?: readonly string[];
   readonly visibilities?: readonly string[];
   readonly modifiers?: readonly string[];
+  readonly withoutModifiers?: readonly string[];
   readonly related: readonly Related[];
+  readonly withoutRelated: readonly Related[];
 }
 
 /**
@@ -44,7 +47,7 @@ export class ItemSelection {
   private readonly maker: Maker;
 
   /** @internal */
-  constructor(name: string, files: Files, maker: Maker, filters: Filters = { related: [] }) {
+  constructor(name: string, files: Files, maker: Maker, filters: Filters = { related: [], withoutRelated: [] }) {
     this.name = name;
     this.files = files;
     this.maker = maker;
@@ -54,6 +57,11 @@ export class ItemSelection {
   /** Only items whose name one of the globs matches. `*` matches any run of characters: `*Service`. */
   named(...globs: string[]): ItemSelection {
     return this.with({ named: [...(this.filters.named ?? []), ...globs] });
+  }
+
+  /** Excludes items whose name one of the globs matches. A glob that matches no item of the project is an error. */
+  exceptNamed(...globs: string[]): ItemSelection {
+    return this.with({ exceptNamed: [...(this.filters.exceptNamed ?? []), ...globs] });
   }
 
   /**
@@ -81,9 +89,19 @@ export class ItemSelection {
     return this.with({ modifiers: [...(this.filters.modifiers ?? []), ...modifiers] });
   }
 
+  /** Excludes items with any of these modifiers. */
+  withoutModifier(...modifiers: Modifier[]): ItemSelection {
+    return this.with({ withoutModifiers: [...(this.filters.withoutModifiers ?? []), ...modifiers] });
+  }
+
   /** Only classes and interfaces that extend one of the targets. A target that nothing extends is an error. */
   extending(targets: AnyOf): ItemSelection {
     return this.related("extends", targets);
+  }
+
+  /** Excludes classes and interfaces that extend one of the targets. */
+  notExtending(targets: AnyOf): ItemSelection {
+    return this.withoutRelated("extends", targets);
   }
 
   /** Only classes that implement one of the targets. */
@@ -91,9 +109,27 @@ export class ItemSelection {
     return this.related("implements", targets);
   }
 
+  /** Excludes classes that implement one of the targets. */
+  notImplementing(targets: AnyOf): ItemSelection {
+    return this.withoutRelated("implements", targets);
+  }
+
   /** Only classes with a decorator that is one of the targets. */
   decoratedWith(targets: AnyOf): ItemSelection {
     return this.related("decorator", targets);
+  }
+
+  /** Excludes classes with a decorator that is one of the targets. */
+  notDecoratedWith(targets: AnyOf): ItemSelection {
+    return this.withoutRelated("decorator", targets);
+  }
+
+  /**
+   * Only items reachable from a public package entry point (configured via `entryPoints` or
+   * `package.json` `exports`/`main`, or `src/index.*`/`index.*`).
+   */
+  exported(): ItemSelection {
+    return this.with({ related: [...this.filters.related, { relation: "exported", anyOf: [["**"]] }] });
   }
 
   /**
@@ -178,6 +214,16 @@ export class ItemSelection {
     return this.rule({ type: "have-modifier", modifiers });
   }
 
+  /** Each item must have one of these visibilities. */
+  mustHaveVisibility(...visibilities: Visibility[]): ImportRule {
+    return this.rule({ type: "have-visibility", visibilities });
+  }
+
+  /** Each item must be reachable from a public package entry point. See {@link ItemSelection.exported}. */
+  mustBeExported(): ImportRule {
+    return this.rule({ type: "have", relation: "exported", anyOf: [["**"]] });
+  }
+
   /**
    * The code of the items must not import any of the targets: the imported names that the
    * code inside the selected items uses, in their signatures and their bodies, and for a
@@ -239,6 +285,10 @@ export class ItemSelection {
     return this.with({ related: [...this.filters.related, this.relate(relation, targets)] });
   }
 
+  private withoutRelated(relation: string, targets: AnyOf): ItemSelection {
+    return this.with({ withoutRelated: [...this.filters.withoutRelated, this.relate(relation, targets)] });
+  }
+
   private relate(relation: string, targets: AnyOf): Related {
     return { relation, anyOf: targets.patterns.map(this.maker.target) };
   }
@@ -248,17 +298,20 @@ export class ItemSelection {
   }
 
   private rule(must: Demand, finder?: Finder): ImportRule {
-    const { named, kinds, visibilities, modifiers, related } = this.filters;
+    const { named, exceptNamed, kinds, visibilities, modifiers, withoutModifiers, related, withoutRelated } = this.filters;
     const rule: CoreRule = {
       name: this.name,
       subjects: this.maker.subjects(this.files),
       constraint: {
         type: "items",
         ...(named !== undefined && { named }),
+        ...(exceptNamed !== undefined && { exceptNamed }),
         ...(kinds !== undefined && { kinds }),
         ...(visibilities !== undefined && { visibilities }),
         ...(modifiers !== undefined && { modifiers }),
+        ...(withoutModifiers !== undefined && { withoutModifiers }),
         related,
+        ...(withoutRelated.length > 0 && { withoutRelated }),
         must,
       },
     };

@@ -1,12 +1,14 @@
 //! Where source text comes from: a directory on disk, or a map in memory for tests.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::rust::workers;
@@ -108,39 +110,90 @@ pub(crate) fn run_within(command: &mut Command, limit: Duration) -> Result<Outpu
     })
 }
 
+/// Cargo configuration passed to `rust-analyzer scip` and `rust-analyzer` LSP when a load
+/// selects explicit features or a target triple.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct AnalyzerConfig<'a> {
+    pub features: Option<&'a std::collections::BTreeSet<String>>,
+    pub target: Option<&'a str>,
+}
+
+impl AnalyzerConfig<'_> {
+    /// JSON fields inside `"cargo": { ... }` for rust-analyzer, or `None` for defaults.
+    pub(crate) fn cargo_fields(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if let Some(features) = self.features {
+            parts.push("\"noDefaultFeatures\":true".to_owned());
+            let items: Vec<String> = features.iter().map(|f| json_escape(f)).collect();
+            parts.push(format!("\"features\":[{}]", items.join(",")));
+        }
+        if let Some(target) = self.target {
+            parts.push(format!("\"target\":{}", json_escape(target)));
+        }
+        (!parts.is_empty()).then(|| parts.join(","))
+    }
+}
+
+/// A JSON string literal.
+fn json_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 impl Disk {
     /// The index that `rust-analyzer scip` writes for the directory, as bytes. The program
     /// is found as the shell finds it.
     ///
     /// The index is kept in the `target` directory of the code, and is read from there while
-    /// the `inputs` and the version of the program stay the same. The inputs are the files
-    /// whose text decides the index: the sources and the manifests.
+    /// the `inputs`, the build configuration, and the version of the program stay the same.
+    /// The inputs are the files whose text decides the index: the sources and the manifests.
     ///
     /// A rule is checked against what the index says, so the index is kept only where the
     /// code is: who can write there can change the code too. A directory that all users of
     /// a machine share, such as the temporary directory of the system, is not such a place.
-    pub fn index(&self, inputs: &[String]) -> Result<Vec<u8>, String> {
-        self.index_with(RUST_ANALYZER, inputs)
+    pub fn index(&self, inputs: &[String], config: AnalyzerConfig<'_>) -> Result<Vec<u8>, String> {
+        self.index_with(RUST_ANALYZER, inputs, config)
     }
 
-    fn index_with(&self, program: &str, inputs: &[String]) -> Result<Vec<u8>, String> {
+    fn index_with(
+        &self,
+        program: &str,
+        inputs: &[String],
+        config: AnalyzerConfig<'_>,
+    ) -> Result<Vec<u8>, String> {
         let base = std::fs::canonicalize(&self.base).unwrap_or_else(|_| self.base.clone());
         let mut place = DefaultHasher::new();
         base.hash(&mut place);
         // The index of one directory has one file: `<directory>-<state>.scip`.
         let own = format!("{:016x}-", place.finish());
-        let kept = format!("{own}{:016x}.scip", self.state(program, inputs));
+        let kept = format!("{own}{:016x}.scip", self.state(program, inputs, config));
+        // Serialize cold `rust-analyzer scip` runs within one process so parallel tests on
+        // the same workspace or sysroot do not race on Cargo metadata or target locks.
+        static SCIP_RUN: Mutex<()> = Mutex::new(());
+        let _guard = SCIP_RUN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let cache = self.kept_in();
         if let Ok(bytes) = std::fs::read(cache.join(&kept)) {
             return Ok(bytes);
         }
 
         static NUMBER: AtomicU32 = AtomicU32::new(0);
-        let name = format!(
-            "{}-{}.part",
-            std::process::id(),
-            NUMBER.fetch_add(1, Ordering::Relaxed)
-        );
+        let id = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let name = format!("{}-{id}.part", std::process::id());
         // Without the directory, the index is made and not kept.
         let made = std::fs::create_dir_all(&cache).is_ok();
         let output = match made {
@@ -156,13 +209,36 @@ impl Disk {
                 output.display()
             ));
         }
+        let config_file = match config.cargo_fields() {
+            Some(fields) => {
+                let mut path = output.clone().into_os_string();
+                path.push(".config.json");
+                let path = PathBuf::from(path);
+                let json = format!("{{\"cargo\":{{{fields}}}}}");
+                if let Err(error) = std::fs::write(&path, json) {
+                    let _ = std::fs::remove_file(&output);
+                    return Err(format!(
+                        "the config file for the index, {}, cannot be written ({error})",
+                        path.display()
+                    ));
+                }
+                Some(path)
+            }
+            None => None,
+        };
         let mut command = Command::new(program);
         command
             .arg("scip")
             .arg(&self.base)
             .arg("--output")
             .arg(&output);
+        if let Some(path) = &config_file {
+            command.arg("--config-path").arg(path);
+        }
         let run = run_within(&mut command, INDEX_LIMIT);
+        if let Some(path) = &config_file {
+            let _ = std::fs::remove_file(path);
+        }
         let bytes = std::fs::read(&output);
         let run = run.map_err(|stopped| {
             let _ = std::fs::remove_file(&output);
@@ -221,18 +297,39 @@ impl Disk {
         target.join("refpact-index")
     }
 
-    /// A number that changes when the index can change: with the text of an input, and
-    /// with the version of the program.
-    pub fn state(&self, program: &str, inputs: &[String]) -> u64 {
+    /// A number that changes when the index can change: with the text of an input, the build
+    /// configuration, and the version of the program.
+    pub fn state(&self, program: &str, inputs: &[String], config: AnalyzerConfig<'_>) -> u64 {
         let mut state = DefaultHasher::new();
-        let version = run_within(Command::new(program).arg("--version"), ANSWER_LIMIT);
-        version.map(|run| run.stdout).ok().hash(&mut state);
+        program_version(program).hash(&mut state);
+        config.features.hash(&mut state);
+        config.target.hash(&mut state);
         for input in inputs {
             input.hash(&mut state);
             std::fs::read(self.base.join(input)).ok().hash(&mut state);
         }
         state.finish()
     }
+}
+
+/// The `--version` output of `program`, cached for the process once it succeeds.
+fn program_version(program: &str) -> Option<Vec<u8>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Vec<u8>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(found) = guard.get(program) {
+            return Some(found.clone());
+        }
+    }
+    let version = run_within(Command::new(program).arg("--version"), ANSWER_LIMIT)
+        .map(|run| run.stdout)
+        .ok();
+    if let Some(bytes) = &version {
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(program.to_owned(), bytes.clone());
+        }
+    }
+    version
 }
 
 impl Sources for Disk {
@@ -285,8 +382,31 @@ impl Sources for Memory {
     }
 }
 
+/// Whether `path` is already normalised: non-empty, no leading or trailing `/`, no `//`, and
+/// no `.` or `..` segment.
+pub(crate) fn is_simple(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with(['/', '.'])
+        && !path.ends_with('/')
+        && !path.contains("//")
+        && !path.contains("/.")
+}
+
 /// Joins two relative paths and removes `.` and `..` segments.
 pub(crate) fn join(dir: &str, rest: &str) -> String {
+    if dir.is_empty() && (rest.is_empty() || is_simple(rest)) {
+        return rest.to_owned();
+    }
+    if rest.is_empty() && is_simple(dir) {
+        return dir.to_owned();
+    }
+    if is_simple(dir) && is_simple(rest) {
+        let mut joined = String::with_capacity(dir.len() + 1 + rest.len());
+        joined.push_str(dir);
+        joined.push('/');
+        joined.push_str(rest);
+        return joined;
+    }
     let mut parts: Vec<&str> = Vec::new();
     for part in dir.split('/').chain(rest.split('/')) {
         match part {
@@ -317,13 +437,26 @@ pub(crate) fn file_name(path: &str) -> &str {
 /// What `rustc --print cfg` writes for a target, or for the target of this machine: one
 /// option of the target on each line.
 pub(crate) fn target_options(target: Option<&str>) -> Result<String, String> {
+    type TargetCache = Mutex<HashMap<(OsString, Option<String>), String>>;
     let program = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    static CACHE: OnceLock<TargetCache> = OnceLock::new();
+    let key = (program.clone(), target.map(str::to_owned));
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(found) = guard.get(&key) {
+            return Ok(found.clone());
+        }
+    }
     let mut command = Command::new(&program);
     command.args(["--print", "cfg"]);
     if let Some(target) = target {
         command.args(["--target", target]);
     }
-    output(command, "--print cfg", ANSWER_LIMIT)
+    let text = output(command, "--print cfg", ANSWER_LIMIT)?;
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, text.clone());
+    }
+    Ok(text)
 }
 
 /// The text that a tool writes in at most `limit`. `asked` names what the tool was run
@@ -395,7 +528,6 @@ mod tests {
         assert_eq!(file_name("src/a/b.rs"), "b.rs");
     }
 
-    /// Needs rust-analyzer: `rustup component add rust-analyzer`.
     #[test]
     fn an_index_is_made_again_only_when_an_input_changes() {
         let base = std::env::temp_dir().join(format!("refpact-kept-{}", std::process::id()));
@@ -407,9 +539,26 @@ mod tests {
         let inputs = ["Cargo.toml".to_owned(), "src/lib.rs".to_owned()];
         // A program that is not there cannot make an index.
         let missing = "refpact-no-such-program";
-        assert!(disk.index_with(missing, &inputs).is_err());
+        let default = AnalyzerConfig::default();
+        assert!(disk.index_with(missing, &inputs, default).is_err());
 
-        let first = disk.index(&inputs).unwrap();
+        // On Unix, a small stub stands in for rust-analyzer so the caching test finishes in
+        // milliseconds instead of running the full language server twice.
+        #[cfg(unix)]
+        let program = {
+            use std::os::unix::fs::PermissionsExt;
+            let stub = base.join("fake-analyzer");
+            let script = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"stub 1.0\"\n  exit 0\nfi\ncp \"$2/src/lib.rs\" \"$4\"\n";
+            std::fs::write(&stub, script).unwrap();
+            let mut perms = std::fs::metadata(&stub).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&stub, perms).unwrap();
+            stub.to_string_lossy().into_owned()
+        };
+        #[cfg(not(unix))]
+        let program = RUST_ANALYZER.to_owned();
+
+        let first = disk.index_with(&program, &inputs, default).unwrap();
         // The files that are kept for this directory.
         let dir = disk.kept_in();
         let kept = || {
@@ -426,7 +575,10 @@ mod tests {
         assert_eq!(before.len(), 1);
         // The second index is read, not made: it is what the file has.
         std::fs::write(dir.join(&before[0]), b"kept").unwrap();
-        assert_eq!(disk.index(&inputs).unwrap(), b"kept");
+        assert_eq!(
+            disk.index_with(&program, &inputs, default).unwrap(),
+            b"kept"
+        );
 
         // A change to an input gives a new index, and the old one is removed.
         std::fs::write(
@@ -434,7 +586,7 @@ mod tests {
             "pub fn one() {}\npub fn two() {}\n",
         )
         .unwrap();
-        let second = disk.index(&inputs).unwrap();
+        let second = disk.index_with(&program, &inputs, default).unwrap();
         assert!(second.len() > first.len());
         let after = kept();
         assert_eq!(after.len(), 1);

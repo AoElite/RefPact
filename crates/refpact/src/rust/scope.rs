@@ -58,6 +58,10 @@ pub(crate) struct Names {
 }
 
 impl Names {
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.imports.is_empty() && self.globs.is_empty()
+    }
+
     /// Adds the names of `other`, as if its items were declared after the items of `self`.
     ///
     /// The leaves of `use` declarations are made again and not shared: the path of a leaf
@@ -276,8 +280,13 @@ impl Resolver<'_> {
     /// The other paths that a path of the analysed crate denotes through re-exports.
     /// The last one is the path of the definition.
     pub fn aliases(&self, path: &[String]) -> Vec<Path> {
-        let mut aliases: Vec<Path> = Vec::new();
-        let mut current: Path = path.to_vec();
+        let Some(mut current) = self.follow_reexport(path) else {
+            return Vec::new();
+        };
+        if current == path {
+            return Vec::new();
+        }
+        let mut aliases: Vec<Path> = vec![current.clone()];
         while aliases.len() < MAX_DEPTH {
             let Some(next) = self.follow_reexport(&current) else {
                 break;
@@ -337,6 +346,9 @@ impl Resolver<'_> {
     ) -> Lookup {
         let mut candidates = Vec::new();
         for (depth, block) in blocks.iter().enumerate().rev() {
+            if block.is_empty() {
+                continue;
+            }
             let visible = &blocks[..=depth];
             if let Some(found) = self.in_imports(block, module, visible, head, skip) {
                 return found;
@@ -537,8 +549,14 @@ impl Resolver<'_> {
 
     /// Finds the module or enum that a path of the analysed crate names, through re-exports.
     fn locate(&self, path: &[String]) -> Located {
+        if let Some(located) = self.locate_declared(path) {
+            return located;
+        }
+        let Some(mut current) = self.follow_reexport(path) else {
+            return Located::Other;
+        };
         let mut seen: BTreeSet<Path> = BTreeSet::new();
-        let mut current: Path = path.to_vec();
+        seen.insert(path.to_vec());
         loop {
             if let Some(located) = self.locate_declared(&current) {
                 return located;

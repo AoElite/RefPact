@@ -55,6 +55,23 @@ pub(crate) struct Graph {
     packages: Vec<Package>,
 }
 
+/// An optional Cargo target beyond the library and binaries of a package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ExtraKind {
+    Test,
+    Example,
+    Bench,
+    BuildScript,
+}
+
+/// One extra Cargo target (integration test, example, benchmark or build script).
+#[derive(Debug, Clone)]
+pub(crate) struct ExtraTarget {
+    pub kind: ExtraKind,
+    pub name: String,
+    pub src_path: PathBuf,
+}
+
 #[derive(Debug)]
 pub(crate) struct Package {
     /// The name of the package, as `[package]` writes it.
@@ -73,6 +90,8 @@ pub(crate) struct Package {
     pub root: Option<PathBuf>,
     /// The root files of its other programs.
     pub programs: Vec<PathBuf>,
+    /// Integration tests, examples, benchmarks and build scripts of the package.
+    pub extra_targets: Vec<ExtraTarget>,
     /// The dependencies that the manifest gives another name: the name that the code
     /// writes, and the name of the package.
     renamed: Vec<(String, String)>,
@@ -94,23 +113,23 @@ impl Graph {
     pub fn read(text: &str) -> Result<Graph, String> {
         let unreadable = || "`cargo metadata` wrote what cannot be read".to_owned();
         let json = Json::parse(text).ok_or_else(unreadable)?;
-        let list = |json: &Json, key: &str| -> Vec<Json> {
-            json.get(key).map(Json::list).unwrap_or_default().to_vec()
-        };
+        fn list<'a>(json: &'a Json, key: &str) -> &'a [Json] {
+            json.get(key).map(Json::list).unwrap_or_default()
+        }
         let text_of = |json: &Json, key: &str| -> Option<String> {
             json.get(key).and_then(Json::text).map(str::to_owned)
         };
-        let members: HashSet<String> = list(&json, "workspace_members")
+        let members: HashSet<&str> = list(&json, "workspace_members")
             .iter()
-            .filter_map(|id| id.text().map(str::to_owned))
+            .filter_map(Json::text)
             .collect();
 
         let mut places: HashMap<String, usize> = HashMap::new();
         let mut packages = Vec::new();
         for package in list(&json, "packages") {
-            let id = text_of(&package, "id").ok_or_else(unreadable)?;
-            let name = text_of(&package, "name").ok_or_else(unreadable)?;
-            let targets = list(&package, "targets");
+            let id = text_of(package, "id").ok_or_else(unreadable)?;
+            let name = text_of(package, "name").ok_or_else(unreadable)?;
+            let targets = list(package, "targets");
             let is = |target: &Json, wanted: fn(&str) -> bool| {
                 let kinds = list(target, "kind");
                 let mut kinds = kinds.iter().filter_map(Json::text);
@@ -126,7 +145,7 @@ impl Graph {
                     .filter(|target| is(target, |kind| kind == "bin"))
             };
             let program = programs()
-                .find(|target| text_of(target, "name").as_deref() == Some(name.as_str()))
+                .find(|target| target.get("name").and_then(Json::text) == Some(name.as_str()))
                 .or_else(|| programs().next());
             let krate = library.and_then(|target| text_of(target, "name"));
             let root = library
@@ -137,15 +156,37 @@ impl Graph {
                 .filter(|path| Some(path) != root.as_ref())
                 .map(PathBuf::from)
                 .collect();
-            let manifest = text_of(&package, "manifest_path").ok_or_else(unreadable)?;
-            let renamed = list(&package, "dependencies")
-                .into_iter()
-                .filter_map(|named| {
-                    let written = text_of(&named, "rename")?.replace('-', "_");
-                    Some((written, text_of(&named, "name")?))
-                });
+            let mut extra_targets: Vec<ExtraTarget> = targets
+                .iter()
+                .filter_map(|target| {
+                    let kind = if is(target, |k| k == "test") {
+                        ExtraKind::Test
+                    } else if is(target, |k| k == "example") {
+                        ExtraKind::Example
+                    } else if is(target, |k| k == "bench") {
+                        ExtraKind::Bench
+                    } else if is(target, |k| k == "custom-build") {
+                        ExtraKind::BuildScript
+                    } else {
+                        return None;
+                    };
+                    let src_path = PathBuf::from(text_of(target, "src_path")?);
+                    let target_name = text_of(target, "name")?.replace('-', "_");
+                    Some(ExtraTarget {
+                        kind,
+                        name: target_name,
+                        src_path,
+                    })
+                })
+                .collect();
+            extra_targets.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
+            let manifest = text_of(package, "manifest_path").ok_or_else(unreadable)?;
+            let renamed = list(package, "dependencies").iter().filter_map(|named| {
+                let written = text_of(named, "rename")?.replace('-', "_");
+                Some((written, text_of(named, "name")?))
+            });
             let properties = PROPERTIES.iter().filter_map(|name| {
-                let value = text_of(&package, name)?;
+                let value = text_of(package, name)?;
                 Some(Property {
                     name: (*name).to_owned(),
                     value,
@@ -156,10 +197,11 @@ impl Graph {
                 renamed: renamed.collect(),
                 krate: krate.unwrap_or_else(|| name.clone()).replace('-', "_"),
                 name,
-                member: members.contains(&id),
+                member: members.contains(id.as_str()),
                 manifest: PathBuf::from(manifest),
                 root: root.map(PathBuf::from),
                 programs: others,
+                extra_targets,
                 dependencies: Vec::new(),
             });
             places.insert(id, packages.len() - 1);
@@ -168,16 +210,22 @@ impl Graph {
         // Without the dependencies (`--no-deps`), Cargo gives no nodes.
         let nodes = json.get("resolve").map(|resolve| list(resolve, "nodes"));
         for node in nodes.unwrap_or_default() {
-            let place = text_of(&node, "id").and_then(|id| places.get(&id).copied());
+            let place = node
+                .get("id")
+                .and_then(Json::text)
+                .and_then(|id| places.get(id).copied());
             let place = place.ok_or_else(unreadable)?;
-            for dependency in list(&node, "deps") {
-                let name = text_of(&dependency, "name").unwrap_or_default();
-                let package = text_of(&dependency, "pkg").and_then(|id| places.get(&id).copied());
+            for dependency in list(node, "deps") {
+                let name = text_of(dependency, "name").unwrap_or_default();
+                let package = dependency
+                    .get("pkg")
+                    .and_then(Json::text)
+                    .and_then(|id| places.get(id).copied());
                 // A dependency without a library has no name in the code.
                 let (Some(package), false) = (package, name.is_empty()) else {
                     continue;
                 };
-                let uses = list(&dependency, "dep_kinds");
+                let uses = list(dependency, "dep_kinds");
                 let uses = uses.iter().map(|used| {
                     let table = match used.get("kind").and_then(Json::text) {
                         Some("dev") => Table::Dev,

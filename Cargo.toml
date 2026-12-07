@@ -23,6 +23,10 @@ proc-macro2 = { version = "1", default-features = false, features = ["span-locat
 # Test-only: reads the language-neutral conformance cases. Never reaches a consumer.
 serde_json = "1"
 
+# Line tables keep file:line backtraces while cutting debuginfo size and link time.
+[profile.dev]
+debug = "line-tables-only"
+
 # The tests parse Rust source. An optimized parser makes them several times faster, and the
 # workspace crates themselves are still built for debugging. Users get the same advice in
 # docs/rust.md.
@@ -30,6 +34,9 @@ serde_json = "1"
 opt-level = 3
 
 [profile.dev.package.proc-macro2]
+opt-level = 3
+
+[profile.dev.package.serde_json]
 opt-level = 3
 
 # The WebAssembly build of the core that the TypeScript package runs (`cargo xtask wasm`).

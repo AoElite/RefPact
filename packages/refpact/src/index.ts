@@ -1,5 +1,5 @@
 /**
- * Architecture tests for TypeScript 6 and 7 projects: rules about what files may import, checked
+ * Architecture tests for TypeScript 5, 6 and 7 projects: rules about what files may import, checked
  * as ordinary tests.
  *
  * ```ts
@@ -15,14 +15,14 @@
  */
 export { Baseline, baseline } from "./baseline.ts";
 export { Graph, ItemScope, Scope } from "./custom.ts";
-export type { ImportEdge, SeenImport, SeenMarker, Tangle } from "./custom.ts";
+export type { ImportEdge, IncomingImportEdge, SeenImport, SeenMarker, Tangle } from "./custom.ts";
 export { compilerVersion } from "./frontend/compiler.ts";
 export type { Filters } from "./filters.ts";
 export { Rules, RuleSet, rules } from "./group.ts";
 export { ItemSelection } from "./items.ts";
 export type { ItemKind, Modifier, Visibility } from "./items.ts";
 export { Layers, layers } from "./layers.ts";
-export { loadProject, Project } from "./frontend/project.ts";
+export { loadProject, loadProjectFromMemory, loadWorkspace, Project, TAG_TEST, TAG_USE_CLIENT, TAG_USE_SERVER } from "./frontend/project.ts";
 export { Onion, onionArchitecture } from "./onion.ts";
 export type { LoadOptions } from "./frontend/project.ts";
 export type { ComponentExtension } from "./frontend/components.ts";

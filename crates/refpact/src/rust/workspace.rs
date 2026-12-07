@@ -3,7 +3,7 @@
 //! In a workspace, a module is named by its crate: `shop_domain::order`, not `crate::order`.
 //! So a rule can say that one crate must not use another, or a module of another.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::path::{Path as FilePath, PathBuf};
 
@@ -14,13 +14,14 @@ use crate::rust::expand;
 use crate::rust::items::{self, Impl};
 use crate::rust::load::{LoadError, Tree};
 use crate::rust::options::Common;
-use crate::rust::packages::{self, Graph};
+use crate::rust::packages::{self, ExtraKind, Graph};
 use crate::rust::scip::Index;
 use crate::rust::scope::Resolver;
-use crate::rust::sources::Expansions;
-use crate::rust::sources::{self, Disk, Sources};
+use crate::rust::sources::{self, AnalyzerConfig, Disk, Expansions, Sources};
 use crate::rust::workers;
-use crate::rust::{analyse_tree, cfg, check_unreached, read_index, read_packages, resolve, Crate};
+use crate::rust::{
+    analyse_tree, cfg, check_unreached, read_index, read_packages, resolve, Crate, TAG_TEST,
+};
 
 /// The crates of one workspace, analysed together.
 ///
@@ -122,6 +123,19 @@ pub(crate) enum Plan {
     Workspace { members: Option<Vec<String>> },
 }
 
+/// One extra target (integration test, example, benchmark or build script) to analyse beside
+/// the library and binaries of a package.
+struct ExtraSpec {
+    /// Root source path relative to the package directory.
+    path: String,
+    /// Segments inserted right after `crate` (e.g. `["tests", "api"]` or `["build_script"]`).
+    prefix: Vec<String>,
+    /// Whether this target is test code (tagged with `TAG_TEST`).
+    test: bool,
+    /// Whether references to the package's own library crate map to `crate`.
+    uses_library: bool,
+}
+
 /// One crate that a load reads.
 struct Spec {
     /// The first segment of its paths, and its directory relative to the load.
@@ -132,6 +146,8 @@ struct Spec {
     /// The root files of the other programs of its package. Each is a crate of its own for
     /// the compiler; the load reads them as more code of this crate.
     programs: Vec<String>,
+    /// Opt-in extra targets of its package (integration tests, examples, benches, build script).
+    extra: Vec<ExtraSpec>,
     /// The place of its package in what Cargo names. `None` for a crate without a manifest.
     package: Option<usize>,
 }
@@ -152,7 +168,12 @@ fn slashes(path: &FilePath) -> String {
 
 /// The crates of a plan. `graph` is what Cargo says about the directory; without it, the
 /// directory is one crate without a manifest.
-fn specs(disk: &Disk, plan: Plan, graph: Option<&Graph>) -> Result<Vec<Spec>, LoadError> {
+fn specs(
+    disk: &Disk,
+    plan: Plan,
+    graph: Option<&Graph>,
+    common: &Common,
+) -> Result<Vec<Spec>, LoadError> {
     let wrong = |file: String, message: String| LoadError::Manifest { file, message };
     let top = || "Cargo.toml".to_owned();
     let Some(graph) = graph else {
@@ -167,6 +188,7 @@ fn specs(disk: &Disk, plan: Plan, graph: Option<&Graph>) -> Result<Vec<Spec>, Lo
             },
             roots: root.map_or_else(usual_roots, |root| vec![root]),
             programs: Vec::new(),
+            extra: Vec::new(),
             package: None,
         }]);
     };
@@ -196,13 +218,50 @@ fn specs(disk: &Disk, plan: Plan, graph: Option<&Graph>) -> Result<Vec<Spec>, Lo
             })
         };
         // A load that names its root reads that crate only.
-        let (roots, programs) = match (root, &package.root) {
-            (Some(root), _) => (vec![root], Vec::new()),
+        let (roots, programs, extra) = match (root, &package.root) {
+            (Some(root), _) => (vec![root], Vec::new(), Vec::new()),
             (None, Some(root)) => {
                 let programs = package.programs.iter().map(below);
-                (vec![below(root)?], programs.collect::<Result<_, _>>()?)
+                let mut extra = Vec::new();
+                for target in &package.extra_targets {
+                    let wanted = match target.kind {
+                        ExtraKind::Test => common.include_tests,
+                        ExtraKind::Example => common.include_examples,
+                        ExtraKind::Bench => common.include_benches,
+                        ExtraKind::BuildScript => common.include_build_script,
+                    };
+                    if !wanted {
+                        continue;
+                    }
+                    let path = below(&target.src_path)?;
+                    let (prefix, test, uses_library) = match target.kind {
+                        ExtraKind::Test => {
+                            (vec!["tests".to_owned(), target.name.clone()], true, true)
+                        }
+                        ExtraKind::Example => (
+                            vec!["examples".to_owned(), target.name.clone()],
+                            false,
+                            true,
+                        ),
+                        ExtraKind::Bench => {
+                            (vec!["benches".to_owned(), target.name.clone()], false, true)
+                        }
+                        ExtraKind::BuildScript => (vec!["build_script".to_owned()], false, false),
+                    };
+                    extra.push(ExtraSpec {
+                        path,
+                        prefix,
+                        test,
+                        uses_library,
+                    });
+                }
+                (
+                    vec![below(root)?],
+                    programs.collect::<Result<_, _>>()?,
+                    extra,
+                )
             }
-            (None, None) => (usual_roots(), Vec::new()),
+            (None, None) => (usual_roots(), Vec::new(), Vec::new()),
         };
         Ok(Spec {
             member: Member {
@@ -211,6 +270,7 @@ fn specs(disk: &Disk, plan: Plan, graph: Option<&Graph>) -> Result<Vec<Spec>, Lo
             },
             roots,
             programs,
+            extra,
             package: Some(place),
         })
     };
@@ -274,7 +334,7 @@ pub(crate) fn load(dir: PathBuf, plan: Plan, mut common: Common) -> Result<Works
         true => None,
         false => Some(read_packages(&disk, &common)?),
     };
-    let specs = specs(&disk, plan, graph.as_ref())?;
+    let specs = specs(&disk, plan, graph.as_ref(), &common)?;
     if specs.is_empty() {
         return Err(LoadError::Manifest {
             file: "Cargo.toml".to_owned(),
@@ -333,7 +393,9 @@ pub(crate) fn load(dir: PathBuf, plan: Plan, mut common: Common) -> Result<Works
                 tried: spec.roots.clone(),
             });
         let plan = root.map(|root| {
-            let roots = std::iter::once(root).chain(spec.programs.iter().cloned());
+            let roots = std::iter::once(root)
+                .chain(spec.programs.iter().cloned())
+                .chain(spec.extra.iter().map(|extra| extra.path.clone()));
             (member_disk, roots.collect(), allowed)
         });
         planned.push((spec, plan));
@@ -357,22 +419,28 @@ pub(crate) fn load(dir: PathBuf, plan: Plan, mut common: Common) -> Result<Works
     };
     let mut analysed: Vec<Option<Result<Analysed, LoadError>>> =
         roots.iter().map(|_| None).collect();
-    workers::with_pool(
-        || |job: usize| (job, analyse(job)),
-        |pool| {
-            let mut waiting = 0;
-            for job in 0..roots.len() {
-                match pool.give(job) {
-                    Ok(()) => waiting += 1,
-                    Err(job) => analysed[job] = Some(analyse(job)),
+    if roots.len() <= 1 {
+        if let Some(slot) = analysed.first_mut() {
+            *slot = Some(analyse(0));
+        }
+    } else {
+        workers::with_pool(
+            || |job: usize| (job, analyse(job)),
+            |pool| {
+                let mut waiting = 0;
+                for job in 0..roots.len() {
+                    match pool.give(job) {
+                        Ok(()) => waiting += 1,
+                        Err(job) => analysed[job] = Some(analyse(job)),
+                    }
                 }
-            }
-            for _ in 0..waiting {
-                let (job, found) = pool.reply();
-                analysed[job] = Some(found);
-            }
-        },
-    );
+                for _ in 0..waiting {
+                    let (job, found) = pool.reply();
+                    analysed[job] = Some(found);
+                }
+            },
+        );
+    }
 
     let mut analysed = analysed.into_iter();
     for (spec, plan) in planned {
@@ -396,12 +464,22 @@ pub(crate) fn load(dir: PathBuf, plan: Plan, mut common: Common) -> Result<Works
 
         let package = graph.as_ref().zip(spec.package);
         let first = loaded.len();
-        for (tree, mut facts, mut impls, mut pending) in found {
+        let primary_and_programs = 1 + spec.programs.len();
+        for (index, (mut tree, mut facts, mut impls, mut pending)) in found.into_iter().enumerate()
+        {
+            let extra = index
+                .checked_sub(primary_and_programs)
+                .and_then(|pos| spec.extra.get(pos));
+            if let Some(extra) = extra {
+                prefix_extra(&mut tree, &mut facts, &mut impls, &mut pending, extra);
+            }
             if loaded.len() > first {
                 leave_shared(&loaded[first..], &tree, &mut facts, &mut pending);
-                if let Some((graph, place)) = package {
-                    let library = &graph.packages()[place].krate;
-                    name_library(&mut facts, &mut impls, library);
+                if extra.map_or(true, |extra| extra.uses_library) {
+                    if let Some((graph, place)) = package {
+                        let library = &graph.packages()[place].krate;
+                        name_library(&mut facts, &mut impls, library);
+                    }
                 }
             }
             if let Some((graph, place)) = package {
@@ -438,9 +516,27 @@ pub(crate) fn load(dir: PathBuf, plan: Plan, mut common: Common) -> Result<Works
                 let sources = tree.files.iter();
                 files.extend(sources.map(|file| sources::join(&member.dir, &file.path)));
             }
+            // `rust-analyzer scip` indexes the whole directory regardless of which members or
+            // root this load reads. Hashing every member under the directory lets loads with
+            // different `.members(...)` or `.root(...)` share one kept index file.
+            let mut index_files = files.clone();
+            if let Some(graph) = &graph {
+                let base = sources::real(&disk.base);
+                for (_, package) in graph.members() {
+                    let dir = sources::real(package.manifest.parent().unwrap_or(FilePath::new("")));
+                    if let Ok(rest) = dir.strip_prefix(&base) {
+                        let rel = slashes(rest);
+                        index_files.push(sources::join(&rel, "Cargo.toml"));
+                        index_files.extend(disk.rust_files(&sources::join(&rel, "src")));
+                    }
+                }
+            }
+            let analyzer_config = AnalyzerConfig {
+                features: common.settings.features.as_ref(),
+                target: common.settings.target.as_ref().and_then(|t| t.as_deref()),
+            };
             // The macros of each member, at their places in the directory of the load.
-            let mut expansions = Expansions::new();
-            if common.expansions {
+            let (scip_index, expansions) = if common.expansions {
                 let places: Vec<_> = loaded
                     .iter()
                     .flat_map(|(member, .., pending)| {
@@ -450,10 +546,31 @@ pub(crate) fn load(dir: PathBuf, plan: Plan, mut common: Common) -> Result<Works
                         })
                     })
                     .collect();
-                expansions = sources::expansions(&disk, &files, &places)
-                    .map_err(|message| LoadError::Index { message })?;
-            }
-            Some((read_index(&disk, files)?, packages, expansions))
+                let index_disk = Disk {
+                    base: disk.base.clone(),
+                };
+                let bg_features = common.settings.features.clone();
+                let bg_target = common.settings.target.clone().flatten();
+                let handle = workers::in_background(move || {
+                    let config = AnalyzerConfig {
+                        features: bg_features.as_ref(),
+                        target: bg_target.as_deref(),
+                    };
+                    read_index(&index_disk, index_files, config)
+                });
+                let expansions = sources::expansions(&disk, &files, &places, analyzer_config)
+                    .map_err(|message| LoadError::Index { message });
+                let scip_index = handle
+                    .join()
+                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+                (scip_index?, expansions?)
+            } else {
+                (
+                    read_index(&disk, index_files, analyzer_config)?,
+                    Expansions::new(),
+                )
+            };
+            Some((scip_index, packages, expansions))
         }
         false => None,
     };
@@ -475,23 +592,101 @@ fn add_crates_of_renamed(facts: &mut FactSet, renamed: &[(String, String)]) {
     if renamed.is_empty() {
         return;
     }
+    let mut added: Vec<Path> = Vec::new();
     for fact in &mut facts.facts {
         let What::Reference(reference) = &mut fact.what else {
             continue;
         };
-        let known: Vec<Path> = std::iter::once(&reference.target)
-            .chain(&reference.aliases)
-            .cloned()
-            .collect();
-        for mut path in known {
+        added.clear();
+        for path in std::iter::once(&reference.target).chain(&reference.aliases) {
             let found = renamed
                 .iter()
                 .find(|(written, _)| path.first() == Some(written));
             let Some((_, krate)) = found else { continue };
-            path[0].clone_from(krate);
+            let mut aliased = path.clone();
+            aliased[0].clone_from(krate);
+            added.push(aliased);
+        }
+        for path in added.drain(..) {
             if path != reference.target && !reference.aliases.contains(&path) {
                 reference.aliases.push(path);
             }
+        }
+    }
+}
+
+/// Re-prefixes internal `crate::...` paths of an extra target (such as `tests/api.rs` ->
+/// `crate::tests::api::...`) and tags integration tests with `TAG_TEST`.
+fn prefix_extra(
+    tree: &mut Tree,
+    facts: &mut FactSet,
+    impls: &mut [Impl],
+    pending: &mut Pending,
+    extra: &ExtraSpec,
+) {
+    let prefix = |path: &mut Path| {
+        if path.first().map(String::as_str) == Some("crate") {
+            let mut updated = Vec::with_capacity(path.len() + extra.prefix.len());
+            updated.push("crate".to_owned());
+            updated.extend(extra.prefix.iter().cloned());
+            updated.extend(path.iter().skip(1).cloned());
+            *path = updated;
+        }
+    };
+    for module in &mut tree.modules {
+        prefix(&mut module.path);
+    }
+    facts.units.iter_mut().for_each(prefix);
+    facts.items.iter_mut().for_each(prefix);
+    for fact in &mut facts.facts {
+        prefix(&mut fact.unit);
+        if let Some(item) = &mut fact.item {
+            prefix(item);
+        }
+        if let What::Reference(reference) = &mut fact.what {
+            prefix(&mut reference.target);
+            reference.aliases.iter_mut().for_each(prefix);
+        }
+        if extra.test && !fact.tags.iter().any(|tag| tag == TAG_TEST) {
+            fact.tags.push(TAG_TEST.to_owned());
+        }
+    }
+    for item in &mut facts.declarations {
+        prefix(&mut item.path);
+        prefix(&mut item.unit);
+        for tie in &mut item.relations {
+            prefix(&mut tie.target);
+        }
+        if extra.test && !item.tags.iter().any(|tag| tag == TAG_TEST) {
+            item.tags.push(TAG_TEST.to_owned());
+        }
+    }
+    for found in impls {
+        found
+            .types
+            .iter_mut()
+            .chain(&mut found.traits)
+            .for_each(prefix);
+    }
+    for (_, site) in &mut pending.sites {
+        prefix(&mut site.unit);
+        if let Some(item) = &mut site.item {
+            prefix(item);
+        }
+        if extra.test && !site.tags.iter().any(|tag| tag == TAG_TEST) {
+            site.tags.push(TAG_TEST.to_owned());
+        }
+    }
+    for function in &mut pending.impl_fns {
+        prefix(&mut function.path);
+        function.traits.iter_mut().for_each(prefix);
+    }
+    for site in &mut pending.macros {
+        if let Some(item) = &mut site.item {
+            prefix(item);
+        }
+        if extra.test {
+            site.test = true;
         }
     }
 }
@@ -602,8 +797,34 @@ fn merge(
     settings: &cfg::Settings,
     implementations: bool,
 ) -> Workspace {
+    let single_crate = loaded.len() == 1
+        && loaded[0].0.name == "crate"
+        && loaded[0].0.dir.is_empty()
+        && loaded[0]
+            .1
+            .files
+            .iter()
+            .all(|file| sources::is_simple(&file.path));
+    if single_crate {
+        let (member, tree, mut merged, _, mut pending) = loaded.into_iter().next().unwrap();
+        let macros = std::mem::take(&mut pending.macros);
+        if let Some((index, packages, expansions)) = &index {
+            calls::add(&mut merged, pending, index, packages, implementations);
+            let names = Some((member.name.as_str(), member.dir.as_str()));
+            expand::add(&mut merged, &tree.modules, &macros, expansions, names);
+        }
+        if let Some(found) = dependencies {
+            packages::add(&mut merged, found);
+        }
+        cfg::finish(&mut merged, settings);
+        return Workspace {
+            code: Crate::new(merged),
+            members: vec![member],
+        };
+    }
+
     let mut pending = Pending::default();
-    let found: Vec<Pending> = loaded
+    let mut found: Vec<Pending> = loaded
         .iter_mut()
         .map(|(.., pending)| std::mem::take(pending))
         .collect();
@@ -612,17 +833,20 @@ fn merge(
         .iter_mut()
         .map(|(_, _, facts, ..)| std::mem::take(facts))
         .collect();
-    let macros: Vec<Vec<MacroSite>> = found.iter().map(|found| found.macros.clone()).collect();
+    let macros: Vec<Vec<MacroSite>> = found
+        .iter_mut()
+        .map(|found| std::mem::take(&mut found.macros))
+        .collect();
     // A name is that of the first crate that has it: the library of a package, before its
     // programs.
-    let names: BTreeMap<&str, usize> = loaded
+    let names: HashMap<&str, usize> = loaded
         .iter()
         .enumerate()
         .rev()
         .map(|(index, (member, ..))| (member.name.as_str(), index))
         .collect();
     let rename = |path: &mut Path, name: &str| {
-        if path.first().map(String::as_str) == Some("crate") {
+        if path.first().map(String::as_str) == Some("crate") && name != "crate" {
             path[0] = name.to_owned();
         }
     };
@@ -734,6 +958,7 @@ fn merge(
             }
             merged.declarations.push(declaration);
         }
+        let mut extra: Vec<Path> = Vec::new();
         for mut fact in facts.facts {
             in_place(&mut fact.unit);
             if let Some(item) = &mut fact.item {
@@ -743,12 +968,14 @@ fn merge(
             if let What::Reference(reference) = &mut fact.what {
                 in_place(&mut reference.target);
                 reference.aliases.iter_mut().for_each(in_place);
-                let known: Vec<Path> = std::iter::once(&reference.target)
-                    .chain(&reference.aliases)
-                    .cloned()
-                    .collect();
-                for path in &known {
-                    for alias in behind(path, index) {
+                if names.len() > 1 {
+                    extra.clear();
+                    for path in std::iter::once(&reference.target).chain(&reference.aliases) {
+                        for alias in behind(path, index) {
+                            extra.push(alias);
+                        }
+                    }
+                    for alias in extra.drain(..) {
                         if alias != reference.target && !reference.aliases.contains(&alias) {
                             reference.aliases.push(alias);
                         }

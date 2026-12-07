@@ -1,6 +1,6 @@
 # refpact
 
-Architecture tests for TypeScript 6 and 7: rules about what files may import, checked as
+Architecture tests for TypeScript 5, 6 and 7: rules about what files may import, checked as
 ordinary tests under Vitest or `node --test`. The compiler of your project resolves each
 import.
 

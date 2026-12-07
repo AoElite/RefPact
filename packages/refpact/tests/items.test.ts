@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import { printPath } from "../src/core/index.ts";
 import { scratchDirectory } from "./scratch.ts";
 
-import { all, allExcept, anyOf, loadProject, pkg, rule } from "../src/index.ts";
+import { all, allExcept, anyOf, loadProject, loadProjectFromMemory, pkg, rule } from "../src/index.ts";
 import type { ImportRule, Violation } from "../src/index.ts";
 
 const root = path.join(scratchDirectory("refpact-items-"), "shop");
@@ -74,12 +74,12 @@ function imports(made: ImportRule, project = used): string[] {
   });
 }
 
-function items(made: ImportRule): string[] {
-  const result = made.evaluate(shop);
+function items(made: ImportRule, project = shop): string[] {
+  const result = made.evaluate(project);
   if (!result.ok) {
     throw new Error(JSON.stringify(result.errors));
   }
-  return result.violations.map((violation: Violation) => (violation.detail.type === "item" ? render(violation.detail.item) : "?"));
+  return result.violations.map((violation: Violation) => (violation.detail.type === "item" ? printPath(violation.detail.item, project.facts) : "?"));
 }
 
 it("the declarations of a project", () => {
@@ -215,4 +215,95 @@ it("what the code of an item imports", () => {
   // Without the option, no reference says which item it is in: the rule cannot fail.
   const unread = handlers().mustNotImport(anyOf("src/db/**")).evaluate(shop);
   expect(!unread.ok && unread.errors.map((error) => error.code)).toEqual(["no-subjects"]);
+});
+
+it("negated item filters, visibility demands, and package-level exports", () => {
+  const lib = loadProjectFromMemory({
+    "package.json": JSON.stringify({ name: "demo", exports: { ".": { default: "./dist/index.js" } } }),
+    "tsconfig.json": '{ "compilerOptions": { "module": "preserve", "noEmit": true, "types": [], "experimentalDecorators": true }, "include": ["src"] }',
+    "src/index.ts": 'export { PublicApi, default as DefaultApi } from "./api";\n',
+    "src/base.ts": "export interface Port {}\nexport class Base {}\nexport function dec(_target: unknown) {}\n",
+    "src/api.ts": [
+      'import { Base, dec, type Port } from "./base";',
+      "/** Documented public API. */",
+      "@dec",
+      "export class PublicApi extends Base implements Port {",
+      "  public open = 1;",
+      "  private closed = 2;",
+      "}",
+      "/** Default export. */",
+      "export default function defaultApi() {}",
+      "export class InternalHelper {}",
+      "export async function asyncHelper() {}",
+    ].join("\n"),
+  });
+
+  // Package-level `exported()` / `mustBeExported()` distinguishes entry-point exports from file-only `export`.
+  const publicOnly = rule("public exports are documented").items(all()).exported().mustHaveModifier("documented");
+  publicOnly.check(lib);
+  expect(items(rule("all file exports are package-exported").items(anyOf("src/api.ts")).withVisibility("exported").mustBeExported(), lib)).toEqual([
+    "src/api.ts#InternalHelper",
+    "src/api.ts#asyncHelper",
+  ]);
+
+  // `exports` overrides `main`, wildcards expand per-subpath with `null` exclusions honored,
+  // and `export { named as default }` does not mark an unrelated `export default` as exported.
+  const wildcard = loadProjectFromMemory({
+    "package.json": JSON.stringify({
+      name: "demo-wild",
+      main: "./dist/legacy.js",
+      exports: {
+        ".": "./dist/index.js",
+        "./*": "./src/public/*.js",
+        "./multi/*": "./dist/multi/*/entry-*.js",
+        "./private": null,
+        "./internal/*": null,
+      },
+    }),
+    "src/index.ts": 'export { named as default } from "./reexport";\n',
+    "src/reexport.ts": "export const named = 1;\nexport default function hiddenDefault() {}\n",
+    "src/public/jsEntry.js": "export const jsEntry = 1;\n",
+    "src/public/tsEntry.ts": "export const tsEntry = 1;\n",
+    "src/public/private.ts": "export const excludedExact = 1;\n",
+    "src/public/internal/secret.ts": "export const excludedWildcard = 1;\n",
+    "src/multi/foo/entry-foo.ts": "export const multiSrc = 1;\n",
+    "multi/bar/entry-bar.ts": "export const multiRoot = 1;\n",
+    "src/multi/foo/entry-other.ts": "export const multiMismatch = 1;\n",
+    "src/legacy.ts": "export const legacyOnly = 1;\n",
+  });
+  expect(
+    items(
+      rule("must be package-exported")
+        .items(anyOf("src/reexport.ts", "src/public/**", "src/multi/**", "multi/**", "src/legacy.ts"))
+        .withVisibility("exported")
+        .mustBeExported(),
+      wildcard,
+    ),
+  ).toEqual([
+    "src/legacy.ts#legacyOnly",
+    "src/multi/foo/entry-other.ts#multiMismatch",
+    "src/public/internal/secret.ts#excludedWildcard",
+    "src/public/private.ts#excludedExact",
+    "src/reexport.ts#hiddenDefault",
+  ]);
+
+  // Negated item filters and visibility demands.
+  rule("non-async exports except InternalHelper are documented")
+    .items(anyOf("src/api.ts"))
+    .withVisibility("exported")
+    .exceptNamed("InternalHelper")
+    .withoutModifier("async")
+    .mustHaveModifier("documented")
+    .check(lib);
+  rule("classes not extending Base and not implementing Port and not decorated with dec are named *Helper")
+    .items(anyOf("src/api.ts"))
+    .ofKind("class")
+    .notExtending(anyOf("src/base.ts#Base"))
+    .notImplementing(anyOf("src/base.ts#Port"))
+    .notDecoratedWith(anyOf("src/base.ts#dec"))
+    .mustBeNamed("*Helper")
+    .check(lib);
+  expect(items(rule("fields are private").items(anyOf("src/api.ts")).ofKind("field").mustHaveVisibility("private"), lib)).toEqual([
+    "src/api.ts#PublicApi#open",
+  ]);
 });

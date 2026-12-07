@@ -7,7 +7,7 @@ import { printPath } from "../src/core/index.ts";
 import { scratchDirectory } from "./scratch.ts";
 
 import { symlinkSync } from "node:fs";
-import { all, allExcept, anyOf, ArchitectureError, baseline, layers, loadProject, onionArchitecture, pkg, rule, rules } from "../src/index.ts";
+import { all, allExcept, anyOf, ArchitectureError, baseline, layers, loadProject, loadProjectFromMemory, onionArchitecture, pkg, rule, rules } from "../src/index.ts";
 import type { AnyOf, Failure, ImportRule, Layers, Project, Violation } from "../src/index.ts";
 
 const scratch = scratchDirectory("refpact-graph-");
@@ -417,6 +417,23 @@ it("rule groups", () => {
       const result = features(anyOf("src/features/cart/**")).evaluate(shop);
       expect(!result.ok && result.errors.map((error) => error.code)).toEqual(["too-few-nodes"]);
     }
+
+    // slice encapsulation: external files may only enter each feature through its index.ts
+    {
+      const app = loadProjectFromMemory({
+        "src/features/cart/internal/calc.ts": "export const total = 1;\nexport const secret = 2;\n",
+        "src/features/cart/index.ts": 'export { total } from "./internal/calc";\n',
+        "src/features/pay/index.ts": 'import { total } from "../cart";\nimport { secret } from "../cart/internal/calc";\nexport const p = total + secret;\n',
+        "src/app.ts": 'import { total } from "./features/cart";\nimport { secret } from "./features/cart/internal/calc";\nexport const v = total + secret;\n',
+      });
+      const encapsulated = rule("features are entered through index.ts only")
+        .files(anyOf("src/features/**"))
+        .mustOnlyBeEnteredThrough(anyOf("src/features/*"), anyOf("src/features/*/index.ts"));
+      expect(uses(encapsulated, app)).toEqual([
+        "src/app.ts:2 import src/features/cart/internal/calc.ts#secret",
+        "src/features/pay/index.ts:2 import src/features/cart/internal/calc.ts#secret",
+      ]);
+    }
   });
 }
 
@@ -516,6 +533,23 @@ it("reachable from the roots", () => {
       "live\tsrc/tools/dump.ts\tunreachable\t1",
       "reach\tsrc/ui/page.ts\treaches node:fs#readFileSync\t1",
     ]);
+    // Orphaned baseline entries for removed/renamed rules are detected and pruned on update.
+    baseline(file).checkKnownRules(rules.map((r) => r.name));
+    const orphan = baseline(file).verifyKnownRules(["imported", "live"]);
+    expect(orphan?.type === "stale-baseline" && orphan.rule).toBe("reach");
+    const previous = process.env["REFPACT_BASELINE"];
+    process.env["REFPACT_BASELINE"] = "update";
+    try {
+      baseline(file).checkKnownRules(["imported", "live"]);
+    } finally {
+      if (previous === undefined) {
+        delete process.env["REFPACT_BASELINE"];
+      } else {
+        process.env["REFPACT_BASELINE"] = previous;
+      }
+    }
+    baseline(file).checkKnownRules(["imported", "live"]);
+    expect(readFileSync(file, "utf8")).not.toContain("reach\t");
   }
 });
 

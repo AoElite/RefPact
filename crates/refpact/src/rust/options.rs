@@ -18,6 +18,14 @@ pub(crate) struct Common {
     pub expansions: bool,
     /// The dependencies of the manifests are references.
     pub dependencies: bool,
+    /// Integration tests (`tests/*.rs`) are included under `<crate>::tests::<name>`.
+    pub include_tests: bool,
+    /// Examples (`examples/*.rs`) are included under `<crate>::examples::<name>`.
+    pub include_examples: bool,
+    /// Benchmarks (`benches/*.rs`) are included under `<crate>::benches::<name>`.
+    pub include_benches: bool,
+    /// The build script (`build.rs`) is included under `<crate>::build_script`.
+    pub include_build_script: bool,
     /// The target and the features of the build that the load checks.
     pub settings: cfg::Settings,
 }
@@ -83,8 +91,9 @@ macro_rules! option_methods {
             /// (`rustc --print cfg`). A condition that the target does not decide, such as
             /// `test` or `debug_assertions`, leaves nothing out.
             ///
-            /// With [`resolving_members`](Self::resolving_members), rust-analyzer resolves
-            /// the method calls for the target of this machine only.
+            /// With [`resolving_members`](Self::resolving_members) or
+            /// [`expanding_macros`](Self::expanding_macros), rust-analyzer is also configured
+            /// with this target.
             ///
             /// ```no_run
             #[doc = concat!("use refpact::", $name, ";")]
@@ -110,6 +119,10 @@ macro_rules! option_methods {
             /// are those of a build with these features too: an optional dependency is there
             /// only when one of the features turns it on. Each feature must then be one
             /// that a manifest declares.
+            ///
+            /// With [`resolving_members`](Self::resolving_members) or
+            /// [`expanding_macros`](Self::expanding_macros), rust-analyzer is also configured
+            /// with these features (`noDefaultFeatures: true`).
             pub fn features<I, S>(mut self, features: I) -> $type
             where
                 I: IntoIterator<Item = S>,
@@ -218,6 +231,35 @@ macro_rules! option_methods {
             /// and writes `Cargo.lock` when there is none.
             pub fn reading_dependencies(mut self) -> $type {
                 self.common.dependencies = true;
+                self
+            }
+
+            /// Includes integration test targets (`tests/*.rs`) from Cargo metadata as modules
+            /// under `crate::tests::<name>` (or `<member>::tests::<name>` in a workspace),
+            /// tagged as test code ([`TAG_TEST`](crate::TAG_TEST)).
+            pub fn including_tests(mut self) -> $type {
+                self.common.include_tests = true;
+                self
+            }
+
+            /// Includes example targets (`examples/*.rs`) from Cargo metadata as modules under
+            /// `crate::examples::<name>` (or `<member>::examples::<name>` in a workspace).
+            pub fn including_examples(mut self) -> $type {
+                self.common.include_examples = true;
+                self
+            }
+
+            /// Includes benchmark targets (`benches/*.rs`) from Cargo metadata as modules under
+            /// `crate::benches::<name>` (or `<member>::benches::<name>` in a workspace).
+            pub fn including_benches(mut self) -> $type {
+                self.common.include_benches = true;
+                self
+            }
+
+            /// Includes the build script (`build.rs`) from Cargo metadata as module
+            /// `crate::build_script` (or `<member>::build_script` in a workspace).
+            pub fn including_build_script(mut self) -> $type {
+                self.common.include_build_script = true;
                 self
             }
         }

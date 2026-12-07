@@ -41,8 +41,8 @@ export type Modifier = "async" | "abstract" | "declare" | "const" | "default" | 
 /** The modifiers a declaration can have, in the order of their description. */
 export const MODIFIERS: readonly Modifier[] = ["async", "abstract", "declare", "const", "default", "documented"];
 
-/** All relations of a declaration: the ties, and the types that it extends or implements at any depth. */
-export const RELATIONS = [...TIES, "assignable-to"] as const;
+/** All relations of a declaration: the ties, the types that it extends or implements at any depth, and package-entry exportability. */
+export const RELATIONS = [...TIES, "assignable-to", "exported"] as const;
 
 /** One tie of a declaration, by the node that names its target. */
 export interface Tie {
@@ -300,7 +300,8 @@ export function collectDeclarations(sourceFile: SourceFile): Declared[] {
             }
           }
           const list = node.declarationList;
-          if (list !== undefined && /^const\b/.test(sourceFile.text.slice(list.getStart(sourceFile)))) {
+          const at = list !== undefined ? list.getStart(sourceFile) : -1;
+          if (at !== -1 && sourceFile.text.startsWith("const", at) && !/[\w$]/.test(sourceFile.text[at + 5] ?? "")) {
             more.push("const");
           }
           found.push({ name, kind: "variable", at: declaration.name, whole: declaration, exported, ties, modifiers: modifiersOf(node, sourceFile, more) });

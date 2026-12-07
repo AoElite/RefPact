@@ -235,6 +235,93 @@ fn the_index_resolves_the_calls_of_a_load_for_a_target() {
     let kinds = linux.facts().kinds.clone();
     assert!(kinds.contains(&"method-call".to_owned()));
     assert_eq!(modules(&linux).len(), 4);
+
+    // Non-default features are passed to rust-analyzer scip, and extra targets can be loaded.
+    let dir = std::env::temp_dir().join(format!("refpact-{}-extras", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    std::fs::create_dir_all(dir.join("examples")).unwrap();
+    std::fs::create_dir_all(dir.join("benches")).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"extras_pkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+         [features]\nextra = []\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub fn greet() {}\n\
+         #[cfg(feature = \"extra\")]\n\
+         pub fn check_len(s: &str) -> usize { s.len() }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("tests/it.rs"),
+        "#[test]\nfn runs() { extras_pkg::greet(); let _ = std::fs::read(\"x\"); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("examples/demo.rs"),
+        "fn main() { extras_pkg::greet(); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("benches/perf.rs"),
+        "fn main() { extras_pkg::greet(); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("build.rs"),
+        "fn main() { let _ = std::env::var(\"OUT_DIR\"); }\n",
+    )
+    .unwrap();
+
+    let loaded = Crate::options(&dir)
+        .features(["extra"])
+        .resolving_members()
+        .including_tests()
+        .including_examples()
+        .including_benches()
+        .including_build_script()
+        .load()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        modules(&loaded),
+        [
+            "crate",
+            "crate::tests::it",
+            "crate::examples::demo",
+            "crate::benches::perf",
+            "crate::build_script",
+        ]
+    );
+    // Method call inside `#[cfg(feature = "extra")]` is resolved by rust-analyzer scip.
+    let len_calls = rule("no str::len")
+        .modules(any_of(["crate"]))
+        .must_not_use(any_of(["std::str"]))
+        .only_kinds([refpact::Kind::MethodCall])
+        .evaluate(&loaded)
+        .unwrap();
+    assert!(!len_calls.is_empty());
+    // Integration test uses `std::fs`, tagged as test code so `except_in_test_code()` leaves it out.
+    let fs_rule = rule("no fs")
+        .modules(any_of(["crate::tests::it"]))
+        .must_not_use(any_of(["std::fs"]));
+    assert_eq!(fs_rule.evaluate(&loaded).unwrap().len(), 1);
+    fs_rule.except_in_test_code().check(&loaded);
+    // Build script uses `std::env`.
+    assert_eq!(
+        rule("no env in build script")
+            .modules(any_of(["crate::build_script"]))
+            .must_not_use(any_of(["std::env"]))
+            .evaluate(&loaded)
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]

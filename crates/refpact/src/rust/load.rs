@@ -1,7 +1,7 @@
 //! Builds the module tree: follows `mod` declarations from the crate root, parses every
 //! file, and records the names that each module declares and imports.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
@@ -224,7 +224,7 @@ pub(crate) fn load(
 ) -> Result<(Tree, Extracted), LoadError> {
     // Each thread keeps the syntax trees of the files that it parsed.
     let start = || {
-        let mut trees: BTreeMap<String, syn::File> = BTreeMap::new();
+        let mut trees: HashMap<String, syn::File> = HashMap::new();
         move |job: Job| match job {
             Job::Parse(path) => {
                 let found = read(sources, &path, &mut trees);
@@ -235,12 +235,15 @@ pub(crate) fn load(
             }
         }
     };
+    // Parse the crate root on the calling thread first, avoiding a discovery round and
+    // avoiding spawning a worker pool at all for single-file crates.
+    let mut known: HashMap<String, Read> = HashMap::new();
+    let mut own: HashMap<String, syn::File> = HashMap::new();
+    known.insert(root.to_owned(), read(sources, root, &mut own));
+
     let (modules, files, facts) = workers::with_pool(start, |pool| {
         // Each round builds the tree from the files that are known, and asks for the files
         // that the tree names and that are not known. The last round is the result.
-        let mut known: BTreeMap<String, Read> = BTreeMap::new();
-        // The syntax trees of the files that this thread parsed, when there are no others.
-        let mut own: BTreeMap<String, syn::File> = BTreeMap::new();
         let (modules, files) = loop {
             let mut loader = Loader {
                 known: &known,
@@ -256,11 +259,25 @@ pub(crate) fn load(
                 }],
                 files: Vec::new(),
                 loaded: BTreeSet::new(),
+                pending: Vec::new(),
                 depth: 0,
             };
             let result = loader.load_file(0, root.to_owned(), true, false, &[]);
             if loader.wanted.is_empty() {
                 result?;
+                for entry in loader.pending {
+                    match entry {
+                        PendingEntry::Names(module, names) => {
+                            loader.modules[module].names.absorb(names);
+                        }
+                        PendingEntry::Module(parent, name, index) => {
+                            loader.modules[parent]
+                                .names
+                                .items
+                                .insert(name, Name::Module(index));
+                        }
+                    }
+                }
                 break (
                     loader.modules,
                     loader
@@ -269,6 +286,13 @@ pub(crate) fn load(
                         .flatten()
                         .collect::<Vec<LoadedFile>>(),
                 );
+            }
+            if loader.wanted.len() <= 2 {
+                for path in loader.wanted {
+                    let found = read(sources, &path, &mut own);
+                    known.insert(path, found);
+                }
+                continue;
             }
             let mut waiting = 0;
             for path in loader.wanted {
@@ -331,7 +355,7 @@ pub(crate) fn load(
 }
 
 /// Reads and parses one file, and keeps its syntax tree in `trees`.
-fn read(sources: &dyn Sources, path: &str, trees: &mut BTreeMap<String, syn::File>) -> Read {
+fn read(sources: &dyn Sources, path: &str, trees: &mut HashMap<String, syn::File>) -> Read {
     let Some(text) = sources.read(path) else {
         return Read::Missing;
     };
@@ -363,11 +387,14 @@ fn read(sources: &dyn Sources, path: &str, trees: &mut BTreeMap<String, syn::Fil
 /// What the files of the tree whose syntax trees are in `trees` give, each with the
 /// position of the file in the tree.
 fn facts_of(
-    trees: &BTreeMap<String, syn::File>,
+    trees: &HashMap<String, syn::File>,
     modules: &[Module],
     files: &[LoadedFile],
     calls: bool,
 ) -> Vec<(usize, Extracted)> {
+    if trees.is_empty() {
+        return Vec::new();
+    }
     files
         .iter()
         .enumerate()
@@ -418,15 +445,22 @@ fn outline(items: &[Item], steps: &mut Vec<Step>) {
     }
 }
 
+/// Deferred name-table update so intermediate discovery rounds skip cloning `Names`.
+enum PendingEntry<'k> {
+    Names(usize, &'k Names),
+    Module(usize, String, usize),
+}
+
 /// Builds the module tree from the files that are known.
 struct Loader<'k> {
-    known: &'k BTreeMap<String, Read>,
+    known: &'k HashMap<String, Read>,
     /// The files that the tree names and that are not known. While there are some, the
     /// tree is not complete, and an error can come from that.
     wanted: BTreeSet<String>,
     modules: Vec<Module>,
     files: Vec<Option<LoadedFile>>,
     loaded: BTreeSet<(usize, String)>,
+    pending: Vec<PendingEntry<'k>>,
     depth: usize,
 }
 
@@ -452,7 +486,7 @@ impl FileContext<'_> {
     }
 }
 
-impl Loader<'_> {
+impl<'k> Loader<'k> {
     fn load_file(
         &mut self,
         module: usize,
@@ -524,6 +558,8 @@ impl Loader<'_> {
         if let Some(Name::Module(index)) = self.modules[parent].names.items.get(name) {
             let index = *index;
             self.modules[index].public |= public;
+            self.pending
+                .push(PendingEntry::Module(parent, name.to_owned(), index));
             return index;
         }
         let mut path = self.modules[parent].path.clone();
@@ -542,13 +578,15 @@ impl Loader<'_> {
             .names
             .items
             .insert(name.to_owned(), Name::Module(index));
+        self.pending
+            .push(PendingEntry::Module(parent, name.to_owned(), index));
         index
     }
 
     fn declare(
         &mut self,
         module: usize,
-        steps: &[Step],
+        steps: &'k [Step],
         context: &FileContext<'_>,
         inline: &mut Vec<String>,
         test: bool,
@@ -556,7 +594,7 @@ impl Loader<'_> {
     ) -> Result<(), LoadError> {
         for step in steps {
             match step {
-                Step::Names(names) => self.modules[module].names.absorb(names),
+                Step::Names(names) => self.pending.push(PendingEntry::Names(module, names)),
                 Step::Module {
                     name,
                     public,

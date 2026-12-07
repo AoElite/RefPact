@@ -42,7 +42,11 @@ pub(crate) fn in_places<'c>(places: &'c [RawPattern], setup: &mut Setup) -> Box<
     let places = setup.units(places, Role::Place);
     Box::new(NoReferences(move |scope: &Scope<'_>| -> Vec<Violation> {
         let units = &scope.facts().units;
-        let in_place = |unit: usize| places.iter().any(|place| place.matches(&units[unit]));
+        let matched: Vec<bool> = units
+            .iter()
+            .map(|unit| places.iter().any(|place| place.matches(unit)))
+            .collect();
+        let in_place = |unit: usize| matched[unit];
         let mut violations = Vec::new();
         // For each unit: whether a unit below is in a place. Then the places divide what is
         // below the unit, and a pattern with `**` at the unit would take all of it. Only a
@@ -93,6 +97,9 @@ fn unused(scope: &Scope) -> Vec<Violation> {
                 continue;
             }
             for &unit in scope.unit_prefixes(owner) {
+                if used[unit] {
+                    continue;
+                }
                 if !is_prefix(&facts.units[unit], &reference.fact.unit) {
                     used[unit] = true;
                 }
@@ -129,12 +136,12 @@ fn reaches(scope: &Scope, targets: &[Pattern]) -> Vec<Violation> {
 
     let mut violations = Vec::new();
     for (position, unit) in facts.units.iter().enumerate() {
-        let Some(start) = scope.unit(unit) else {
-            continue;
-        };
         if !scope.selects(position) {
             continue;
         }
+        let Some(start) = scope.unit(unit) else {
+            continue;
+        };
         let Some(chain) = search.chain(start) else {
             continue;
         };
@@ -174,10 +181,12 @@ fn reaches(scope: &Scope, targets: &[Pattern]) -> Vec<Violation> {
 /// SPEC 4.9: one violation for each selected unit that no root reaches.
 fn unreachable(scope: &Scope, roots: &[Pattern]) -> Vec<Violation> {
     let facts = scope.facts();
-    let is_root = |unit: &Path| roots.iter().any(|pattern| pattern.matches(unit));
-    let reached = scope
-        .unit_graph()
-        .reached_from(|node| is_root(&facts.units[node]));
+    let is_root: Vec<bool> = facts
+        .units
+        .iter()
+        .map(|unit| roots.iter().any(|pattern| pattern.matches(unit)))
+        .collect();
+    let reached = scope.unit_graph().reached_from(|node| is_root[node]);
     // A unit is reachable when a unit of its subtree is reached: each reached unit makes
     // itself and the units that are a prefix of it reachable.
     let mut reachable = vec![false; facts.units.len()];
@@ -187,7 +196,7 @@ fn unreachable(scope: &Scope, roots: &[Pattern]) -> Vec<Violation> {
         }
     }
     of_units(scope, Detail::Unreachable, |unit| {
-        !is_root(&facts.units[unit]) && !reachable[unit]
+        !is_root[unit] && !reachable[unit]
     })
 }
 

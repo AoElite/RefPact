@@ -78,19 +78,25 @@ rule(name)
   | .must_be_acyclic()                 the modules form no cycle
   | .must_be_acyclic_between(SLICES)   the slices of modules form no cycle
   | .must_be_independent_between(SLICES)   no slice uses another slice
+  | .must_only_be_entered_through(SLICES, ENTRIES)  external code enters slices via entries only
   | .must_be_used()                    something outside each module uses it
   | .must_not_reach(TARGETS)           no chain of references leads to these paths
   | .must_be_reachable_from(ROOTS)     a chain of references leads from the roots to each module
   | .must_only_be_used_by(USERS)       only these modules may refer to the modules
   | .must_not_exceed_lines(LINES)      no module has more lines than this
     .except_in_test_code()             optional filters
+    .except_under_cfg(CONDITION)
+    .ignoring_generated()
     .ignoring_candidates()
     .only_kinds([..]) | .ignoring_kinds([..])
     .ignoring_use(FROM, TO)            one known use that the rule allows
     .because(REASON)                   why the rule exists, printed with its violations
+    .as_warning()                      report violations without failing
     .check(&code)                      panics with a report
   | .verify(&code)                     Result<(), Failure>
   | .evaluate(&code)                   Result<Vec<Violation>, Vec<RuleError>>
+  | .diagram(&code, DiagramFormat::..) the graph that the rule sees, as text
+  | .check_diagram(&code, "file")      panics when the file is not the diagram of the rule
   | .check_with_baseline(&code, &baseline)     as check, with accepted violations
 
 rules(name, [rule, ..]).check(&code)   checks all, reports every rule that fails
@@ -98,13 +104,17 @@ onion_architecture(name)               the domain at the centre, adapters outsid
 
 rule(name)
     .items(SELECTION)                  the items that these modules declare
-    .named([..]) .of_kind([..]) .with_visibility([..]) .exported()
-    .implementing(TRAITS) .deriving(DERIVES) .with_attribute(ATTRIBUTES)
+    .named([..]) .except_named([..]) .of_kind([..]) .with_visibility([..]) .exported()
+    .with_modifier([..]) .without_modifier([..])
+    .implementing(TRAITS) .not_implementing(TRAITS)
+    .deriving(DERIVES) .not_deriving(DERIVES)
+    .with_attribute(ATTRIBUTES) .without_attribute(ATTRIBUTES)
     .returning(TYPES) .taking(TYPES) .of_type(TYPES)
     .must_not_exist()                  optional filters, then one demand
   | .must_reside_in(MODULES)
   | .must_be_named([..])
   | .must_implement(TRAITS) | .must_derive(DERIVES) | .must_have_attribute(ATTRIBUTES)
+  | .must_have_modifier([..]) | .must_have_visibility([..])
   | .must_be_exported()
   | .must_not_use(TARGETS)             the code of the items: no reference to these paths
   | .must_only_use(TARGETS)            the code of the items: every reference leads to these
@@ -355,24 +365,24 @@ rule("repositories are named so")
 
 | Filter | Selects |
 |---|---|
-| `named(["*Repository"])` | items whose name a glob matches; `*` matches any run of characters |
+| `named(["*Repository"])` / `except_named([..])` | items whose name a glob matches (or does not match); `*` matches any run of characters |
 | `of_kind([ItemKind::Struct])` | `Fn`, `Struct`, `Enum`, `Union`, `Trait`, `Type`, `Const`, `Static`, `Macro`, and the members `Field` and `Method` |
 | `with_visibility([Visibility::Pub])` | `Pub`, `PubCrate`, `PubRestricted` (`pub(super)`, `pub(in ..)`), `Private` |
 | `exported()` | items that other crates can name: `pub`, and reached from the crate root through `pub mod` and `pub use` |
-| `implementing(TRAITS)` | types with an `impl Trait for Type` in the crate, or in another member of the workspace |
-| `deriving(DERIVES)` | items with `#[derive(..)]` of one of these: `std::fmt::Debug`, `serde::Serialize` |
-| `with_attribute(ATTRIBUTES)` | built-in attributes by name (`non_exhaustive`), others by path (`tokio::main`) |
+| `implementing(TRAITS)` / `not_implementing(TRAITS)` | types with (or without) an `impl Trait for Type` in the crate, or in another member of the workspace |
+| `deriving(DERIVES)` / `not_deriving(DERIVES)` | items with (or without) `#[derive(..)]` of one of these: `std::fmt::Debug`, `serde::Serialize` |
+| `with_attribute(ATTRIBUTES)` / `without_attribute(ATTRIBUTES)` | built-in attributes by name (`non_exhaustive`), others by path (`tokio::main`) |
 | `returning(TYPES)` | functions and methods with one of these paths in the return type |
 | `taking(TYPES)` | functions and methods with one of these paths in the type of a parameter |
 | `of_type(TYPES)` | fields with one of these paths in their type |
-| `with_modifier([Modifier::Async])` | items with one of these modifiers; see below |
+| `with_modifier([Modifier::Async])` / `without_modifier([..])` | items with (or without) one of these modifiers; see below |
 
 - Each filter narrows the selection. The values of one filter form a union, and calling a
   filter again adds values. A name or a trait, derive or attribute pattern that matches
   nothing in the crate is an error, as in every rule.
 - The demands are `must_not_exist`, `must_reside_in(MODULES)`, `must_be_named([..])`,
-  `must_implement`, `must_derive`, `must_have_attribute`, `must_have_modifier` and
-  `must_be_exported`. Modules
+  `must_implement`, `must_derive`, `must_have_attribute`, `must_have_modifier`,
+  `must_have_visibility` and `must_be_exported`. Modules
   match exactly. `must_not_use` and `must_only_use` are about the code of the items, see
   [what the code of an item uses](#what-the-code-of-an-item-uses).
 - A selection that is empty passes: no repository yet breaks no rule about repositories.
@@ -865,7 +875,7 @@ rule("a public function has at most five uses")
 ```
 
 `must_meet` takes an `ItemCheck`, which reads its arguments first as a `Check` does. The
-six built-in demands, such as `must_reside_in`, are item checks of this kind.
+built-in demands, such as `must_reside_in`, are item checks of this kind.
 
 #### Graphs in a check
 
@@ -875,7 +885,7 @@ their slices from `Setup::slices`.
 
 | Method of the graph | Gives |
 |---|---|
-| `edges(node)`, `node(node)`, `fact(node, edge)` | the edges of a node, the path of a node, and the first reference that makes an edge |
+| `edges(node)`, `incoming(node)`, `node(node)`, `fact(node, edge)` | the outgoing and incoming edges of a node, the path of a node, and the first reference that makes an edge |
 | `tangles()` | each group of nodes that reach each other, with its `members` and a shortest `cycle` through the first of them |
 | `search(is_end).chain(start)` | a shortest chain of edges from a node to the nearest end |
 | `reached_from(is_root)` | the nodes that the roots reach |
@@ -984,6 +994,11 @@ rule("no feature uses another feature")
 - A reference through a re-export counts: a path whose definition is in another slice is a
   violation.
 - Fewer than two slices cannot fail, and are an error.
+
+To allow code outside a slice to depend on it only through designated entry points (such as each
+feature's root module or public facade), use `must_only_be_entered_through(slices, entries)`:
+references inside the same slice are unrestricted, while references from outside the slice into
+any non-entry module of the slice are violations.
 
 ### Unused and unreachable modules
 
@@ -1218,8 +1233,9 @@ rule("the crates form no cycle")
 Limits:
 
 - The directory must be the directory of the workspace, and each member must be below it.
-- The library and the programs of a package are read. Its tests, examples and benches and
-  its `build.rs` are not.
+- By default, the library and the programs of a package are read. Its integration tests,
+  examples, benches and `build.rs` are opt-in via `including_tests()`, `including_examples()`,
+  `including_benches()`, and `including_build_script()`.
 - The code under every `cfg` is checked, as in a single crate. See
   [Code under `cfg`](#code-under-cfg).
 
@@ -1444,8 +1460,10 @@ REFPACT_BASELINE=update cargo test    # writes the current violations of these r
   accepted when the shown cycle is the same. Before version 0.2.0 a cycle counted 1, so write
   a baseline of an older version again: until then the cycle fails, and its report says
   what the baseline accepts.
-- Several rules can share one file. A write replaces the lines of its own rule only. The
-  lines of a rule that no test checks any more stay in the file.
+- Several rules can share one file, including across parallel test binaries (updates use a
+  cross-process lock file and unique temporary files). A write replaces the lines of its own
+  rule only. Use `baseline.check_known_rules([..])` (or `verify_known_rules`) to fail on
+  orphaned entries of removed or renamed rules, and prune them with `REFPACT_BASELINE=update`.
 - A file that does not exist is an empty baseline.
 - `rule.write_baseline(&code, &baseline)` writes without the environment variable.
 - A rule that cannot be checked is an error with a baseline too, and nothing is written.
@@ -1704,8 +1722,9 @@ that depend on types. It does not run the compiler, and it does not read crates 
   fields, associated items reached through a value, and `Self::name`. A load resolves them
   with [`resolving_members()`](#method-calls-and-fields) only. Without it,
   `file.read_to_end(..)` is not a use of `std::fs`.
-- **rust-analyzer reads one configuration:** that of this machine, with the default features.
-  A method call in code that this configuration leaves out is not resolved.
+- **rust-analyzer reads one configuration:** that of this machine with default features by
+  default, or the `.features([..])` and `.target(..)` configured on the load. A method call in
+  code that this configuration leaves out is not resolved.
 - **Other crates are read by rust-analyzer only.** refpact does not parse them. With
   `resolving_members()`, the index gives the path of the definition for each path into
   another crate, and the reference has it as a second path:
@@ -1743,8 +1762,10 @@ that depend on types. It does not run the compiler, and it does not read crates 
 - **Paths in strings are not seen:** `#[serde(with = "path::to::module")]`.
 - **The library and the programs of a package.** `Crate::load` reads the library of the
   package and [its programs](#a-package-with-programs). Integration tests, examples, benches
-  and `build.rs` are other crates, which a load does not read. A load that names its root
-  reads that crate alone: `Crate::options(dir).root("src/main.rs").load()`.
+  and `build.rs` are opt-in via `including_tests()`, `including_examples()`,
+  `including_benches()`, and `including_build_script()` on `Crate::options` /
+  `Workspace::options`. A load that names its root reads that crate alone:
+  `Crate::options(dir).root("src/main.rs").load()`.
 - **`pub(in path)`** is not a use of that path.
 - **The std prelude is a fixed table** (`Vec`, `Option`, `Some`, `Box`, `String`, `Clone`,
   `Default`, `Iterator`, and the like). A crate with `#![no_implicit_prelude]` or its own

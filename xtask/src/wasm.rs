@@ -36,10 +36,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .map_err(|error| format!("cannot run cargo: {error}"))?;
     // A build that waits for something that does not come, such as a lock, is stopped.
     let end = Instant::now() + BUILD_LIMIT;
+    let mut pause = Duration::from_millis(1);
     let status = loop {
         match build.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if Instant::now() < end => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(50));
+            }
             waited => {
                 let _ = build.kill();
                 let _ = build.wait();

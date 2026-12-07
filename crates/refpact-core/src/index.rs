@@ -86,6 +86,8 @@ pub(crate) struct Tables {
     numbers: UnitNumbers,
     /// For each fact, the number of its unit. `None` when the fact set does not have the unit.
     fact_units: Vec<Option<usize>>,
+    /// For each declaration, the number of its unit. `None` when the fact set does not have it.
+    declaration_units: Vec<Option<usize>>,
     /// For each unit, the first fact of the unit.
     first_facts: Vec<Option<usize>>,
     /// The owners of the paths of the references, `[target, aliases..]` of each fact one
@@ -102,18 +104,16 @@ impl Tables {
     pub(crate) fn new(facts: &FactSet) -> Tables {
         let mut numbers: UnitNumbers =
             HashMap::with_capacity_and_hasher(facts.units.len(), BuildHasherDefault::default());
+        let mut min_unit_len = usize::MAX;
+        let mut max_unit_len = 0usize;
         for (number, unit) in facts.units.iter().enumerate() {
+            min_unit_len = min_unit_len.min(unit.len());
+            max_unit_len = max_unit_len.max(unit.len());
             if !numbers.contains_key(unit.as_slice()) {
                 numbers.insert(unit.clone(), number);
             }
         }
         let unit = |path: &[String]| numbers.get(path).copied();
-        let prefixes = |path: &[String]| -> Vec<usize> {
-            (0..=path.len())
-                .rev()
-                .filter_map(|length| unit(&path[..length]))
-                .collect()
-        };
         // The facts of one unit follow each other in most fact sets, so the unit of a fact
         // is most often the unit of the fact before it. To compare is faster than to look up.
         let mut fact_units: Vec<Option<usize>> = Vec::with_capacity(facts.facts.len());
@@ -126,6 +126,17 @@ impl Tables {
             before = Some((fact.unit.as_slice(), number));
             fact_units.push(number);
         }
+        let mut declaration_units: Vec<Option<usize>> =
+            Vec::with_capacity(facts.declarations.len());
+        let mut before_decl: Option<(&[String], Option<usize>)> = None;
+        for declaration in &facts.declarations {
+            let number = match before_decl {
+                Some((path, number)) if path == declaration.unit.as_slice() => number,
+                _ => unit(&declaration.unit),
+            };
+            before_decl = Some((declaration.unit.as_slice(), number));
+            declaration_units.push(number);
+        }
         let mut first_facts = vec![None; facts.units.len()];
         for (fact, number) in fact_units.iter().enumerate() {
             if let Some(number) = *number {
@@ -133,27 +144,83 @@ impl Tables {
             }
         }
         // Many references name the same path, so the owner of each path is found once.
-        let mut known: FastMap<&[String], Option<usize>> = FastMap::default();
         let mut owners = Vec::with_capacity(facts.facts.len());
         let mut owner_starts = Vec::with_capacity(facts.facts.len() + 1);
-        for fact in &facts.facts {
-            owner_starts.push(owners.len());
-            if let What::Reference(reference) = &fact.what {
-                for path in reference.paths() {
-                    let owner = *known.entry(path.as_slice()).or_insert_with(|| {
-                        (0..=path.len())
-                            .rev()
-                            .find_map(|length| unit(&path[..length]))
-                    });
-                    owners.push(owner);
+        if facts.units.is_empty() {
+            for fact in &facts.facts {
+                owner_starts.push(owners.len());
+                if let What::Reference(reference) = &fact.what {
+                    owners.resize(owners.len() + 1 + reference.aliases.len(), None);
+                }
+            }
+        } else if min_unit_len == max_unit_len {
+            // Every unit has the same number of segments, so a single table lookup on that
+            // prefix gives the owner directly without a secondary cache.
+            for fact in &facts.facts {
+                owner_starts.push(owners.len());
+                if let What::Reference(reference) = &fact.what {
+                    for path in reference.paths() {
+                        let owner = if path.len() >= min_unit_len {
+                            unit(&path[..min_unit_len])
+                        } else {
+                            None
+                        };
+                        owners.push(owner);
+                    }
+                }
+            }
+        } else {
+            let mut known: FastMap<&[String], Option<usize>> = FastMap::with_capacity_and_hasher(
+                facts.units.len() * 2,
+                BuildHasherDefault::default(),
+            );
+            for fact in &facts.facts {
+                owner_starts.push(owners.len());
+                if let What::Reference(reference) = &fact.what {
+                    for path in reference.paths() {
+                        let owner = if path.len() < min_unit_len {
+                            None
+                        } else {
+                            let prefix = &path[..path.len().min(max_unit_len)];
+                            *known.entry(prefix).or_insert_with(|| {
+                                (min_unit_len..=prefix.len())
+                                    .rev()
+                                    .find_map(|length| unit(&prefix[..length]))
+                            })
+                        };
+                        owners.push(owner);
+                    }
                 }
             }
         }
         owner_starts.push(owners.len());
-        let unit_prefixes = facts.units.iter().map(|path| prefixes(path)).collect();
+        let unit_prefixes = if facts.units.is_empty() {
+            Vec::new()
+        } else if min_unit_len == max_unit_len {
+            facts
+                .units
+                .iter()
+                .map(|path| vec![unit(path).expect("every unit is in the table")])
+                .collect()
+        } else {
+            facts
+                .units
+                .iter()
+                .map(|path| {
+                    let mut list = vec![unit(path).expect("every unit is in the table")];
+                    for length in (min_unit_len..path.len()).rev() {
+                        if let Some(above) = unit(&path[..length]) {
+                            list.push(above);
+                        }
+                    }
+                    list
+                })
+                .collect()
+        };
         let mut tables = Tables {
             numbers,
             fact_units,
+            declaration_units,
             first_facts,
             owners,
             owner_starts,
@@ -203,6 +270,11 @@ impl<'a> Index<'a> {
         self.tables.fact_units[fact]
     }
 
+    /// The number of the unit of a declaration, by the position of the declaration.
+    pub(crate) fn unit_of_declaration(&self, declaration: usize) -> Option<usize> {
+        self.tables.declaration_units[declaration]
+    }
+
     /// The first fact of a unit, by position.
     pub(crate) fn first_fact(&self, unit: usize) -> Option<usize> {
         self.tables.first_facts[unit]
@@ -235,7 +307,7 @@ impl<'a> Index<'a> {
     ) -> Option<&'r Path> {
         self.owned_paths(fact, reference)
             .find(|(path, owner)| {
-                targets.iter().any(|pattern| pattern.matches_within(path)) && *owner != unit
+                *owner != unit && targets.iter().any(|pattern| pattern.matches_within(path))
             })
             .map(|(path, _)| path)
     }
@@ -243,7 +315,6 @@ impl<'a> Index<'a> {
 
 /// Check 1 of SPEC section 5: the errors of a fact set that is not valid.
 fn invalid_facts(facts: &FactSet, tables: &Tables) -> Vec<RuleError> {
-    let unit = |path: &[String]| tables.numbers.get(path).copied();
     let mut errors: Vec<RuleError> = Vec::new();
     let mut report = |role: Role, value: String| {
         let entry = error(ErrorCode::InvalidFacts, Some(role), Some(value));
@@ -251,14 +322,19 @@ fn invalid_facts(facts: &FactSet, tables: &Tables) -> Vec<RuleError> {
             errors.push(entry);
         }
     };
+    let mut last_kind: Option<&str> = None;
     for (position, fact) in facts.facts.iter().enumerate() {
         if tables.fact_units[position].is_none() {
             report(Role::Unit, join(&fact.unit, &facts.separator));
         }
         match &fact.what {
             What::Reference(reference) => {
-                if !facts.kinds.contains(&reference.kind) {
-                    report(Role::Kind, reference.kind.clone());
+                if last_kind != Some(reference.kind.as_str()) {
+                    if facts.kinds.contains(&reference.kind) {
+                        last_kind = Some(reference.kind.as_str());
+                    } else {
+                        report(Role::Kind, reference.kind.clone());
+                    }
                 }
                 for property in &reference.properties {
                     if !facts.properties.contains(&property.name) {
@@ -278,15 +354,25 @@ fn invalid_facts(facts: &FactSet, tables: &Tables) -> Vec<RuleError> {
             }
         }
     }
-    for declaration in &facts.declarations {
-        if unit(&declaration.unit).is_none() {
+    let mut last_item_kind: Option<&str> = None;
+    let mut last_visibility: Option<&str> = None;
+    for (position, declaration) in facts.declarations.iter().enumerate() {
+        if tables.declaration_units[position].is_none() {
             report(Role::Unit, join(&declaration.unit, &facts.separator));
         }
-        if !facts.item_kinds.contains(&declaration.kind) {
-            report(Role::ItemKind, declaration.kind.clone());
+        if last_item_kind != Some(declaration.kind.as_str()) {
+            if facts.item_kinds.contains(&declaration.kind) {
+                last_item_kind = Some(declaration.kind.as_str());
+            } else {
+                report(Role::ItemKind, declaration.kind.clone());
+            }
         }
-        if !facts.visibilities.contains(&declaration.visibility) {
-            report(Role::Visibility, declaration.visibility.clone());
+        if last_visibility != Some(declaration.visibility.as_str()) {
+            if facts.visibilities.contains(&declaration.visibility) {
+                last_visibility = Some(declaration.visibility.as_str());
+            } else {
+                report(Role::Visibility, declaration.visibility.clone());
+            }
         }
         for tie in &declaration.relations {
             if !facts.relations.contains(&tie.relation) {

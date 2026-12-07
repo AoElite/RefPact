@@ -321,7 +321,9 @@ it("a check counts the importers of a file and its instability", () => {
         }
         return scope.subjects.flatMap((file) => {
           const imports = graph.edgesOf(file).length;
-          const importedBy = importers.get(file.join("/")) ?? 0;
+          const incoming = graph.incomingOf(file);
+          expect(incoming.length).toBe(importers.get(file.join("/")) ?? 0);
+          const importedBy = incoming.length;
           // The share of the imports of other files among all imports of and by the file.
           const instability = imports / Math.max(imports + importedBy, 1);
           if (importedBy <= mostImporters || instability < 0.5) {

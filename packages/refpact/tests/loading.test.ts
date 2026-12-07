@@ -4,7 +4,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { scratchDirectory } from "./scratch.ts";
 
-import { all, anyOf, compilerVersion, loadProject, pkg, rule, unverified } from "../src/index.ts";
+import { all, anyOf, compilerVersion, layers, loadProject, loadProjectFromMemory, loadWorkspace, onionArchitecture, pkg, rule, TAG_TEST, TAG_USE_CLIENT, TAG_USE_SERVER, unverified } from "../src/index.ts";
 import { parseJsonWithComments } from "../src/frontend/project.ts";
 import { checks } from "../src/frontend/checks.ts";
 
@@ -140,18 +140,13 @@ it("tsconfig files", () => {
   put("src/renamed.mts", 'import { first as second } from "./two.mjs";\nexport const all = [second];\n');
   put("src/main.cts", 'import { default as value, named } from "./both.cjs";\nexport const all = [value, named];\n');
 
-  const targets = (file: string): string[] =>
-    loadProject(cjs)
-      .facts.facts.filter((fact) => fact.file === file && fact.what.type === "reference")
-      .map((fact) => (fact.what.type === "reference" ? `${fact.line} ${fact.what.target.join("/")}` : ""));
-
-
-  // The module also exports the local name, so a lookup by the local name finds an export.
-
-  // In an ES module, the default import of a CommonJS module is the module as a whole, and
-  // not the export with the name `default`.
-
   it("names of CommonJS modules", () => {
+    const project = loadProject(cjs);
+    const targets = (file: string): string[] =>
+      project.facts.facts
+        .filter((fact) => fact.file === file && fact.what.type === "reference")
+        .map((fact) => (fact.what.type === "reference" ? `${fact.line} ${fact.what.target.join("/")}` : ""));
+
     // with `export =` are the names that the compiler gives
     {
       expect(targets("src/main.mts").slice(0, 7)).toEqual([
@@ -295,3 +290,224 @@ it("tsconfig files", () => {
     }
   });
 }
+
+it("loadProjectFromMemory, loadWorkspace, and testFiles with exceptInTestCode", () => {
+  // In-memory project with testFiles enabled tags test facts and declarations with TAG_TEST.
+  const mem = loadProjectFromMemory(
+    {
+      "src/domain/order.ts": "export const order = 1;\n",
+      "src/db/store.ts": "export const store = 1;\n",
+      "src/domain/order.test.ts": 'import { store } from "../db/store";\nexport const t = store;\n',
+    },
+    { testFiles: true },
+  );
+  expect(mem.facts.tags).toEqual([TAG_TEST]);
+  const noDb = rule("domain does not import db").files(anyOf("src/domain/**")).mustNotImport(anyOf("src/db/**"));
+  expect(noDb.verify(mem)?.type).toBe("violated");
+  noDb.exceptInTestCode().check(mem);
+  layers("app").layer("db", "src/db/**").layer("domain", "src/domain/**").exceptInTestCode().check(mem);
+  onionArchitecture("onion").domainModels("src/domain/**").adapter("db", "src/db/**").exceptInTestCode().check(mem);
+
+  // Mid-path `**` in `testFiles` matches zero and multiple directory segments without dropping `/`.
+  const midGlob = loadProjectFromMemory(
+    {
+      "src/db/store.ts": "export const store = 1;\n",
+      "src/test.ts": 'import { store } from "./db/store";\nexport const a = store;\n',
+      "src/a/b/test.ts": 'import { store } from "../../db/store";\nexport const b = store;\n',
+      "srctest.ts": 'import { store } from "./src/db/store";\nexport const c = store;\n',
+    },
+    { testFiles: ["src/**/test.ts"] },
+  );
+  rule("src does not import db").files(anyOf("src/**")).mustNotImport(anyOf("src/db/**")).exceptInTestCode().check(midGlob);
+  expect(
+    rule("root does not import db").files(anyOf("srctest.ts")).mustNotImport(anyOf("src/db/**")).exceptInTestCode().verify(midGlob)?.type,
+  ).toBe("violated");
+
+  // Without `testFiles`, `exceptInTestCode()` is an invalid-rule error (unknown tag).
+  const untagged = loadProjectFromMemory({
+    "src/a.ts": 'import { b } from "./b";\nexport const a = b;\n',
+    "src/b.ts": "export const b = 1;\n",
+  });
+  const unknownTag = rule("no b").files(anyOf("src/a.ts")).mustNotImport(anyOf("src/b.ts")).exceptInTestCode().verify(untagged);
+  expect(unknownTag?.type === "invalid" && unknownTag.errors[0]?.code).toBe("unknown-tag");
+
+  // `loadWorkspace` discovers member projects from `pnpm-workspace.yaml` and `package.json` `workspaces`.
+  for (const kind of ["pnpm", "npm"] as const) {
+    const ws = scratchDirectory(`refpact-ws-${kind}-`);
+    const put = (file: string, text: string): void => {
+      mkdirSync(path.dirname(path.join(ws, file)), { recursive: true });
+      writeFileSync(path.join(ws, file), text);
+    };
+    if (kind === "pnpm") {
+      put("pnpm-workspace.yaml", 'packages:\n  - "packages/*"\n  - "!packages/ignored"\n');
+    } else {
+      put("package.json", JSON.stringify({ name: "root", workspaces: ["packages/*", "!packages/ignored"] }));
+    }
+    const tsConfig = '{ "compilerOptions": { "module": "preserve", "noEmit": true, "types": [] }, "include": ["src"] }';
+    put("packages/core/tsconfig.json", tsConfig);
+    put("packages/core/src/index.ts", "export const core = 1;\n");
+    put("packages/web/tsconfig.json", tsConfig);
+    put("packages/web/src/index.ts", 'import { core } from "../../core/src/index";\nexport const web = core;\n');
+    put("packages/ignored/tsconfig.json", tsConfig);
+    put("packages/ignored/src/index.ts", "export const ignored = 1;\n");
+
+    const loaded = loadWorkspace(ws);
+    expect(loaded.files).toEqual(["packages/core/src/index.ts", "packages/web/src/index.ts"]);
+    rule("core does not import web").files(anyOf("packages/core/**")).mustNotImport(anyOf("packages/web/**")).check(loaded);
+  }
+});
+
+it("styles: true tracks CSS/SCSS/module boundaries and stylesheet imports", () => {
+  const files: Record<string, string> = {
+    "tsconfig.json": JSON.stringify({
+      compilerOptions: { module: "preserve", noEmit: true, types: [], paths: { "@/*": ["./src/*"] } },
+      include: ["src"],
+    }),
+    "src/env.d.ts": 'declare module "*.module.css" {\n  const classes: Record<string, string>;\n  export default classes;\n}\n',
+    "src/styles/tokens.css": ":root { --accent: blue; }\n",
+    "src/styles/_mixins.scss": '@use "sass:math";\n.box { padding: 4px; }\n',
+    "src/styles/global.scss": [
+      '/* @import "./ignored.css"; */',
+      '// @use "./also-ignored";',
+      '@import url("./tokens.css");',
+      '@use "mixins";',
+      '@forward "./tokens";',
+      '@import "tailwindcss";',
+      '.fake { content: "@import \'./nope.css\'"; }',
+      '@import "./missing.css";',
+      "",
+    ].join("\n"),
+    "src/features/checkout/Checkout.module.css": ".root { color: var(--accent); }\n",
+    "src/features/checkout/index.ts": 'import styles from "./Checkout.module.css";\nexport const Checkout = styles["root"];\n',
+    "src/features/cart/index.ts": [
+      'import "@/styles/tokens.css";',
+      'import "../checkout/Checkout.module.css?inline";',
+      "export const Cart = 1;",
+      "",
+    ].join("\n"),
+  };
+
+  // Default load leaves stylesheets out of project.files.
+  const plain = loadProjectFromMemory(files);
+  expect(plain.files.some((file) => file.endsWith(".css") || file.endsWith(".scss"))).toBe(false);
+
+  const styled = loadProjectFromMemory(files, { styles: true });
+  expect(styled.files).toContain("src/styles/tokens.css");
+  expect(styled.files).toContain("src/styles/_mixins.scss");
+  expect(styled.files).toContain("src/styles/global.scss");
+  expect(styled.files).toContain("src/features/checkout/Checkout.module.css");
+
+  const refs = (file: string): string[] =>
+    styled.facts.facts
+      .filter((fact) => fact.file === file && fact.what.type === "reference")
+      .map((fact) => (fact.what.type === "reference" ? `${fact.line}:${fact.column} ${fact.what.target.join("/")}${fact.note ? ` (${fact.note})` : ""}` : ""));
+
+  // Ambient `declare module "*.module.css"` does not hijack the CSS module target to `src/env.d.ts`.
+  expect(refs("src/features/checkout/index.ts")).toEqual(["1:8 src/features/checkout/Checkout.module.css/#default"]);
+  // `paths` aliases (`@/styles/tokens.css`) and query suffixes (`?inline`) resolve to the stylesheet unit.
+  expect(refs("src/features/cart/index.ts")).toEqual([
+    "1:1 src/styles/tokens.css",
+    "2:1 src/features/checkout/Checkout.module.css",
+  ]);
+  // `@import url(..)`, `@use` Sass partial, `@forward`, npm package, and unresolved relative CSS import.
+  expect(refs("src/styles/global.scss")).toEqual([
+    "3:1 src/styles/tokens.css",
+    "4:1 src/styles/_mixins.scss",
+    "5:1 src/styles/tokens.css",
+    "6:1 npm:tailwindcss",
+    "8:1 src/styles/missing.css (not resolved)",
+  ]);
+
+  // Slice encapsulation catches cross-feature CSS module imports.
+  const encapsulated = rule("features are entered through their index")
+    .files(anyOf("src/features/**"))
+    .mustOnlyBeEnteredThrough(anyOf("src/features/*"), anyOf("src/features/*/index.ts"))
+    .verify(styled);
+  expect(encapsulated?.type).toBe("violated");
+  expect(encapsulated?.message).toContain("src/features/cart/index.ts");
+  expect(encapsulated?.message).toContain("src/features/checkout/Checkout.module.css");
+
+  // Package rules see stylesheet `@import` of npm packages.
+  const noTailwind = rule("stylesheets do not import tailwindcss")
+    .files(anyOf("src/styles/**"))
+    .mustNotImport(anyOf(pkg("tailwindcss")))
+    .verify(styled);
+  expect(noTailwind?.type).toBe("violated");
+  expect(noTailwind?.message).toContain("src/styles/global.scss:6:1");
+});
+
+it('directives: true tags "use client" and "use server" files for RSC boundaries', () => {
+  const files: Record<string, string> = {
+    "src/db/client.ts": 'export const query = () => "rows";\n',
+    "src/actions/order.ts": [
+      "// Server action module",
+      '"use strict";',
+      '"use server";',
+      'import { query } from "../db/client";',
+      "export const submitOrder = () => query();",
+      "",
+    ].join("\n"),
+    "src/ui/CheckoutButton.tsx": [
+      "/* client boundary */",
+      "'use client'",
+      'import { submitOrder } from "../actions/order";',
+      "export const CheckoutButton = () => submitOrder();",
+      "",
+    ].join("\n"),
+    "src/ui/LeakyWidget.tsx": [
+      '"use client";',
+      'import { helper } from "../shared/helper";',
+      "export const LeakyWidget = () => helper();",
+      "",
+    ].join("\n"),
+    "src/shared/helper.ts": [
+      'const notADirective = "use client";',
+      'import { query } from "../db/client";',
+      "export const helper = () => notADirective + query();",
+      "",
+    ].join("\n"),
+    "src/ui/NotDirective.ts": ['"use client" + " expression";', "export const value = 1;", ""].join("\n"),
+    "src/ui/MultilineExpr.ts": ['"use client"', ".toUpperCase();", "export const upper = 1;", ""].join("\n"),
+  };
+
+  // Default load leaves directive lists empty and rejects `exceptInClientCode` / `exceptInServerCode`.
+  const plain = loadProjectFromMemory(files);
+  expect(plain.clientFiles).toEqual([]);
+  expect(plain.serverFiles).toEqual([]);
+  const badClient = rule("no db").files(anyOf("src/ui/**")).mustNotImport(anyOf("src/db/**")).exceptInClientCode().verify(plain);
+  expect(badClient?.type === "invalid" && badClient.errors[0]?.code).toBe("unknown-tag");
+  const badServer = rule("no db").files(anyOf("src/ui/**")).mustNotImport(anyOf("src/db/**")).exceptInServerCode().verify(plain);
+  expect(badServer?.type === "invalid" && badServer.errors[0]?.code).toBe("unknown-tag");
+
+  const app = loadProjectFromMemory(files, { directives: true, testFiles: true });
+  expect(app.facts.tags).toEqual([TAG_TEST, TAG_USE_CLIENT, TAG_USE_SERVER]);
+  expect(app.clientFiles).toEqual(["src/ui/CheckoutButton.tsx", "src/ui/LeakyWidget.tsx"]);
+  expect(app.serverFiles).toEqual(["src/actions/order.ts"]);
+
+  // Client components may call `"use server"` actions across the RPC boundary,
+  // but must not reach `src/db/**` through shared non-server modules.
+  const rscCheck = rule("client modules do not reach the database")
+    .files(anyOf(...app.clientFiles))
+    .mustNotReach(anyOf("src/db/**"))
+    .exceptInServerCode()
+    .evaluate(app);
+  expect(rscCheck.ok).toBe(true);
+  if (rscCheck.ok) {
+    expect(rscCheck.violations.map((v) => v.file)).toEqual(["src/ui/LeakyWidget.tsx"]);
+  }
+
+  // `exceptInClientCode()` leaves out facts from `"use client"` files.
+  rule("non-client ui does not import actions")
+    .files(anyOf("src/ui/**"))
+    .mustNotImport(anyOf("src/actions/**"))
+    .exceptInClientCode()
+    .check(app);
+  layers("rsc layers")
+    .layer("ui", "src/ui/**")
+    .layer("actions", "src/actions/**")
+    .layer("shared", "src/shared/**")
+    .layer("db", "src/db/**")
+    .exceptInClientCode()
+    .exceptInServerCode()
+    .check(app);
+});

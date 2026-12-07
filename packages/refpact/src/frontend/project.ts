@@ -1,5 +1,5 @@
 /** Loads TypeScript projects through the compiler and turns their imports into facts. */
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,13 +8,15 @@ import type { Declaration, Fact, FactSet, Path, Relation } from "../core/index.t
 import { checks } from "./checks.ts";
 import { COMPONENT_EXTENSIONS, componentFiles, componentOf } from "./components.ts";
 import type { ComponentExtension } from "./components.ts";
-import { openProjects } from "./compiler.ts";
+import { compilerVersion, openProjects, SyntaxKind } from "./compiler.ts";
 import type { CompilerProject, Node, SourceFile, TsSymbol } from "./compiler.ts";
 import { DEPENDENCY_KINDS, dependencyFacts, PACKAGE_ITEM_KIND, PACKAGE_PROPERTIES } from "./dependencies.ts";
 import { collectDeclarations, ITEM_KINDS, MEMBER_KINDS, MODIFIERS, RELATIONS, VISIBILITIES } from "./declarations.ts";
 import { collectAccesses, collectGlobalUses, collectMarkers, collectMemberUses, collectModuleUses, collectNameSites, GLOBAL_KIND, KINDS, MARKERS, MEMBER_KIND } from "./imports.ts";
 import type { Kind, ModuleUse } from "./imports.ts";
 import { ATTACHED_PREFIXES, exportSegment, globalSegment, HIDDEN_PREFIXES, nodeSegment, packageSegment } from "./paths.ts";
+import { isStyleFile, parseComponentStyles, parseStyleImports, STYLE_EXTENSIONS } from "./styles.ts";
+import type { StyleImport } from "./styles.ts";
 
 /** Options of {@link loadProject}. */
 export interface LoadOptions {
@@ -117,7 +119,55 @@ export interface LoadOptions {
    * `package.json` of each installed package that the dependencies lead to. Default: `false`.
    */
   readonly readDependencies?: boolean;
+  /**
+   * Tags facts and declarations in matching test files with {@link TAG_TEST} (`"test"`), so
+   * rules, layers and onion architectures can leave them out with `exceptInTestCode()`.
+   *
+   * - `true`: matches `**\/*.test.*`, `**\/*.spec.*`, and `**\/__tests__/**`.
+   * - A list of patterns: matches files whose path relative to `root` matches any pattern.
+   *
+   * Default: `false` (no test tags are emitted).
+   */
+  readonly testFiles?: boolean | readonly string[];
+  /**
+   * File patterns relative to `root` that define the public entry point(s) of the package,
+   * for `items(..).exported()` and `mustBeExported()`.
+   *
+   * When omitted, entry points are discovered automatically from `package.json` (`exports`,
+   * `main`, `module`, `source`), falling back to `src/index.*` or `index.*` in each package
+   * directory when present.
+   */
+  readonly entryPoints?: readonly string[];
+  /**
+   * Includes stylesheets (`.css`, `.scss`, `.sass`, `.less`, `.pcss`, `.styl`) as units of
+   * the project, resolves imports of them from TypeScript/JavaScript files, and extracts
+   * `@import`, `@use`, and `@forward` references between stylesheets and packages (as well
+   * as `<style>` blocks inside `.svelte`, `.vue`, and `.astro` files when `components` is
+   * also enabled).
+   *
+   * Default: `false` (stylesheets are not added to `project.files`).
+   */
+  readonly styles?: boolean;
+  /**
+   * Tags facts and declarations in files with a leading `"use client"` or `"use server"`
+   * directive with {@link TAG_USE_CLIENT} (`"use-client"`) or {@link TAG_USE_SERVER}
+   * (`"use-server"`), and populates {@link Project.clientFiles} and
+   * {@link Project.serverFiles}. Rules can ignore either side with `exceptInClientCode()`
+   * or `exceptInServerCode()`.
+   *
+   * Default: `false` (no directive tags are emitted).
+   */
+  readonly directives?: boolean;
 }
+
+/** The tag of facts and declarations in test files (projects loaded with `testFiles`). */
+export const TAG_TEST = "test";
+/** The tag of facts and declarations in `"use client"` files (projects loaded with `directives: true`). */
+export const TAG_USE_CLIENT = "use-client";
+/** The tag of facts and declarations in `"use server"` files (projects loaded with `directives: true`). */
+export const TAG_USE_SERVER = "use-server";
+
+const DEFAULT_TEST_PATTERNS: readonly string[] = ["**/*.test.*", "**/*.spec.*", "**/__tests__/**"];
 
 /** One or more analysed TypeScript projects. */
 export class Project {
@@ -127,12 +177,24 @@ export class Project {
   readonly configFiles: readonly string[];
   /** The facts, for the core. */
   readonly facts: FactSet;
+  /** Relative paths of files with a `"use client"` directive (empty unless `directives: true`). */
+  readonly clientFiles: readonly string[];
+  /** Relative paths of files with a `"use server"` directive (empty unless `directives: true`). */
+  readonly serverFiles: readonly string[];
 
   /** @internal */
-  constructor(root: string, configFiles: readonly string[], facts: FactSet) {
+  constructor(
+    root: string,
+    configFiles: readonly string[],
+    facts: FactSet,
+    clientFiles: readonly string[] = [],
+    serverFiles: readonly string[] = [],
+  ) {
     this.root = root;
     this.configFiles = configFiles;
     this.facts = facts;
+    this.clientFiles = clientFiles;
+    this.serverFiles = serverFiles;
   }
 
   /** The paths of all files, relative to the root, such as `src/app/main.ts`. */
@@ -170,8 +232,25 @@ export function loadProject(tsconfig: string | readonly string[], options: LoadO
     try {
       const own = configFiles.filter((file) => !written.includes(path.dirname(file)));
       const members = options.resolveMembers === true || options.followImplementations === true;
-      const facts = analyse(root, session.projects, members, options.followImplementations === true, options.resolveUses === true, extensions);
-      project = new Project(root, own, options.readDependencies === true ? withDependencies(root, facts) : facts);
+      const testPatterns =
+        options.testFiles === true
+          ? DEFAULT_TEST_PATTERNS
+          : Array.isArray(options.testFiles) && options.testFiles.length > 0
+            ? options.testFiles
+            : undefined;
+      const { facts, clientFiles, serverFiles } = analyse(
+        root,
+        session.projects,
+        members,
+        options.followImplementations === true,
+        options.resolveUses === true,
+        extensions,
+        testPatterns,
+        options.entryPoints,
+        options.styles === true,
+        options.directives === true,
+      );
+      project = new Project(root, own, options.readDependencies === true ? withDependencies(root, facts) : facts, clientFiles, serverFiles);
     } finally {
       session.close();
     }
@@ -184,6 +263,193 @@ export function loadProject(tsconfig: string | readonly string[], options: LoadO
       rmSync(directory, { recursive: true, force: true });
     }
   }
+}
+
+/**
+ * Loads an in-memory TypeScript or JavaScript project from a map of relative file paths to
+ * source text, mirroring Rust's `Crate::from_memory`.
+ *
+ * When `files` does not include a `tsconfig.json` or `jsconfig.json`, a default config with
+ * bundler module resolution is provided automatically.
+ */
+export function loadProjectFromMemory(files: Readonly<Record<string, string>>, options: LoadOptions = {}): Project {
+  const entries = Object.entries(files);
+  if (entries.length === 0) {
+    throw new Error("refpact: loadProjectFromMemory needs at least one file");
+  }
+  const directory = mkdtempSync(path.join(tmpdir(), "refpact-memory-"));
+  try {
+    let hasConfig = false;
+    for (const [relative, content] of entries) {
+      const clean = relative.replaceAll("\\", "/");
+      if (clean.length === 0 || path.isAbsolute(clean) || path.posix.normalize(clean).startsWith("..")) {
+        throw new Error(`refpact: loadProjectFromMemory path \`${relative}\` must stay inside the project`);
+      }
+      if (clean === "tsconfig.json" || clean === "jsconfig.json") {
+        hasConfig = true;
+      }
+      const target = path.join(directory, clean);
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, content);
+    }
+    if (!hasConfig) {
+      writeFileSync(
+        path.join(directory, "tsconfig.json"),
+        JSON.stringify({ compilerOptions: defaultCompilerOptions(), include: ["**/*"] }),
+      );
+    }
+    return loadProject(directory, { ...options, root: directory });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Loads all projects of a monorepo workspace in `dir` by reading `pnpm-workspace.yaml` or the
+ * `"workspaces"` field of `package.json` and discovering each member's `tsconfig.json` or
+ * `jsconfig.json` (plus any project `references`).
+ */
+export function loadWorkspace(dir: string, options: LoadOptions = {}): Project {
+  const root = path.resolve(dir);
+  if (!existsSync(root) || !statSync(root).isDirectory()) {
+    throw new Error(`refpact: ${root} is not a directory`);
+  }
+  const patterns = workspacePatterns(root);
+  if (patterns === undefined) {
+    throw new Error(`refpact: ${root} has no pnpm-workspace.yaml and no "workspaces" in package.json`);
+  }
+  const positive = patterns.filter((pattern) => !pattern.startsWith("!")).map((pattern) => compilePathGlob(pattern));
+  const negative = patterns.filter((pattern) => pattern.startsWith("!")).map((pattern) => compilePathGlob(pattern.slice(1)));
+  const memberDirs = findWorkspaceDirs(root, positive, negative);
+  const configs: string[] = [];
+  for (const memberDir of memberDirs) {
+    const found = ["tsconfig.json", "jsconfig.json"].map((name) => path.join(memberDir, name)).find((candidate) => existsSync(candidate));
+    if (found !== undefined) {
+      configs.push(found);
+    }
+  }
+  if (configs.length === 0) {
+    throw new Error(`refpact: no workspace member under ${root} has a tsconfig.json or jsconfig.json`);
+  }
+  return loadProject(configs, { root, ...options });
+}
+
+/** Compiler options for synthetic configs, compatible with TypeScript 5.0+, 6 and 7. */
+function defaultCompilerOptions(): Record<string, unknown> {
+  const [majorText, minorText] = compilerVersion.split(".");
+  const major = Number(majorText);
+  const minor = Number(minorText);
+  if (major === 5 && minor < 4) {
+    return { allowJs: true, module: "esnext", moduleResolution: "bundler", noEmit: true, types: [] };
+  }
+  return { allowJs: true, module: "preserve", noEmit: true, types: [] };
+}
+
+/** Reads workspace glob patterns from `pnpm-workspace.yaml` or `package.json` `"workspaces"`. */
+function workspacePatterns(root: string): string[] | undefined {
+  const pnpmFile = path.join(root, "pnpm-workspace.yaml");
+  if (existsSync(pnpmFile)) {
+    const parsed = parsePnpmWorkspace(readFileSync(pnpmFile, "utf8"));
+    if (parsed.length > 0) {
+      return parsed;
+    }
+  }
+  const pkgFile = path.join(root, "package.json");
+  if (existsSync(pkgFile)) {
+    const manifest = JSON.parse(readFileSync(pkgFile, "utf8")) as { workspaces?: unknown };
+    if (Array.isArray(manifest.workspaces)) {
+      return manifest.workspaces.filter((entry): entry is string => typeof entry === "string");
+    }
+    if (
+      typeof manifest.workspaces === "object" &&
+      manifest.workspaces !== null &&
+      Array.isArray((manifest.workspaces as { packages?: unknown }).packages)
+    ) {
+      return (manifest.workspaces as { packages: unknown[] }).packages.filter((entry): entry is string => typeof entry === "string");
+    }
+  }
+  return undefined;
+}
+
+/** Extracts the `packages:` list from `pnpm-workspace.yaml` without external YAML dependencies. */
+function parsePnpmWorkspace(text: string): string[] {
+  const patterns: string[] = [];
+  let inPackages = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (trimmed === "" || trimmed.startsWith("#")) {
+      continue;
+    }
+    if (!rawLine.startsWith(" ") && !rawLine.startsWith("\t")) {
+      inPackages = /^packages\s*:/.test(trimmed);
+      continue;
+    }
+    if (inPackages && trimmed.startsWith("-")) {
+      let item = trimmed.slice(1).trim();
+      const comment = item.indexOf(" #");
+      if (comment !== -1) {
+        item = item.slice(0, comment).trim();
+      }
+      if ((item.startsWith('"') && item.endsWith('"')) || (item.startsWith("'") && item.endsWith("'"))) {
+        item = item.slice(1, -1);
+      }
+      if (item !== "") {
+        patterns.push(item.replace(/\/+$/, ""));
+      }
+    }
+  }
+  return patterns;
+}
+
+const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "target"]);
+
+/** Walks `root` to find member directories matching `positive` and not matching `negative`. */
+function findWorkspaceDirs(root: string, positive: readonly RegExp[], negative: readonly RegExp[]): string[] {
+  const found: string[] = [];
+  const walk = (current: string, rel: string): void => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      if (!entry.isDirectory() || SKIP_DIRS.has(entry.name)) {
+        continue;
+      }
+      const nextRel = rel === "" ? entry.name : `${rel}/${entry.name}`;
+      const nextAbs = path.join(current, entry.name);
+      if (negative.some((pattern) => pattern.test(nextRel))) {
+        continue;
+      }
+      if (positive.some((pattern) => pattern.test(nextRel))) {
+        found.push(nextAbs);
+      }
+      walk(nextAbs, nextRel);
+    }
+  };
+  walk(root, "");
+  found.sort(compare);
+  return found;
+}
+
+/** Compiles a POSIX path glob (`*` within a segment, `**` across segments) to a RegExp. */
+function compilePathGlob(glob: string): RegExp {
+  const normalized = glob.replace(/^\.\//, "").replace(/\/+$/, "");
+  const segments = normalized.split("/").filter((seg, i, all) => !(seg === "**" && all[i - 1] === "**"));
+  const parts: string[] = [];
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i] as string;
+    if (seg === "**") {
+      if (i === 0 && i === segments.length - 1) {
+        parts.push(".*");
+      } else if (i === 0) {
+        parts.push("(?:.*/)?");
+      } else if (i === segments.length - 1) {
+        parts.push("(?:/.*)?");
+      } else {
+        parts.push("/(?:.*/)?");
+      }
+    } else {
+      const escaped = seg.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*");
+      parts.push(i === 0 || segments[i - 1] === "**" ? escaped : `/${escaped}`);
+    }
+  }
+  return new RegExp(`^${parts.join("")}$`);
 }
 
 /** A config file to load, and the directory that file paths are relative to by default. */
@@ -217,7 +483,7 @@ function configPath(file: string, written?: string[]): ConfigPath {
   written.push(directory);
   const glob = absolute.split(path.sep).join("/");
   const config = {
-    compilerOptions: { allowJs: true, module: "preserve", noEmit: true, types: [] },
+    compilerOptions: defaultCompilerOptions(),
     // A wildcard of the compiler leaves out `node_modules`.
     include: [`${glob}/**/*`],
   };
@@ -282,10 +548,14 @@ export function parseJsonWithComments(text: string, file: string): unknown {
   }
 }
 
-interface Unit {
+interface KnownUnit {
   readonly path: Path;
   readonly file: string;
+}
+
+interface Unit extends KnownUnit {
   readonly project: CompilerProject;
+  readonly componentFile?: string;
 }
 
 /** The facts with the `package.json` files of the project as units, and what they name as references. */
@@ -317,7 +587,11 @@ function analyse(
   implementations: boolean,
   nameUses: boolean,
   components: readonly ComponentExtension[],
-): FactSet {
+  testPatterns: readonly string[] | undefined,
+  entryPoints: readonly string[] | undefined,
+  includeStyles: boolean,
+  includeDirectives: boolean,
+): { readonly facts: FactSet; readonly clientFiles: readonly string[]; readonly serverFiles: readonly string[] } {
   // A file belongs to the first project that has it. Its imports are resolved there.
   const units = new Map<string, Unit>();
   for (const project of projects) {
@@ -326,17 +600,25 @@ function analyse(
       const component = components.length > 0 && !existsSync(file) ? componentOf(file, components) : undefined;
       const relative = path.relative(root, component?.file ?? file).split(path.sep).join("/");
       if (!units.has(file) && !relative.startsWith("../") && !path.isAbsolute(relative)) {
-        units.set(file, { path: relative.split("/"), file, project });
+        units.set(file, { path: relative.split("/"), file, project, ...(component !== undefined ? { componentFile: component.file } : {}) });
       }
     }
   }
   const ordered = [...units.values()].sort((a, b) => compare(a.path.join("/"), b.path.join("/")));
-  const lookup = new UnitLookup(root, ordered);
+  const compilerPaths = new Set(ordered.map((unit) => unit.path.join("/")));
+  const styleUnits: KnownUnit[] = includeStyles ? discoverStyleUnits(root, compilerPaths) : [];
+  const lookup = new UnitLookup(root, [...ordered, ...styleUnits]);
+  const testMatchers = testPatterns?.map(compilePathGlob);
+  const entryUnits = discoverEntryUnits(root, projects, ordered, entryPoints);
 
   const facts: Fact[] = [];
   const items: Path[] = [];
   const declarations: Declaration[] = [];
   const unitLines: number[] = [];
+  const exportedKeys = new Set<string>();
+  const exportedDefaultUnits = new Set<string>();
+  const clientFiles: string[] = [];
+  const serverFiles: string[] = [];
   for (const unit of ordered) {
     const sourceFile = unit.project.sourceFile(unit.file);
     if (sourceFile === undefined) {
@@ -344,9 +626,37 @@ function analyse(
       continue;
     }
     unitLines.push(countLines(sourceFile.text));
-    const found = factsOfFile(unit, sourceFile, lookup, members, nameUses);
+    const rel = unit.path.join("/");
+    const isTest = testMatchers !== undefined && testMatchers.some((matcher) => matcher.test(rel));
+    const directive = includeDirectives ? fileDirective(sourceFile) : undefined;
+    if (directive === TAG_USE_CLIENT) {
+      clientFiles.push(rel);
+    } else if (directive === TAG_USE_SERVER) {
+      serverFiles.push(rel);
+    }
+    const fileTags: string[] = [];
+    if (isTest) {
+      fileTags.push(TAG_TEST);
+    }
+    if (directive !== undefined) {
+      fileTags.push(directive);
+    }
+    const isEntry = entryUnits.has(rel);
+    const found = factsOfFile(unit, sourceFile, lookup, members, nameUses, fileTags, isEntry);
+    if (includeStyles && unit.componentFile !== undefined && existsSync(unit.componentFile)) {
+      const rawComponent = readFileSync(unit.componentFile, "utf8");
+      for (const styleImport of parseComponentStyles(rawComponent)) {
+        found.facts.push(styleFact(unit.path, rel, unit.componentFile, styleImport, fileTags, lookup));
+      }
+    }
     for (const name of found.exportNames) {
       items.push([...unit.path, exportSegment(name)]);
+    }
+    for (const target of found.exportedTargets) {
+      exportedKeys.add(target.join("\0"));
+    }
+    for (const defaultUnit of found.exportedDefaultUnits) {
+      exportedDefaultUnits.add(defaultUnit.join("\0"));
     }
     found.facts.sort((a, b) => a.line - b.line || a.column - b.column);
     facts.push(...found.facts);
@@ -356,12 +666,35 @@ function analyse(
     unit.project.forgetSourceFiles();
   }
 
+  if (exportedKeys.size > 0 || exportedDefaultUnits.size > 0) {
+    for (let i = 0; i < declarations.length; i += 1) {
+      const declaration = declarations[i] as Declaration;
+      const isExported =
+        exportedKeys.has(declaration.path.join("\0")) ||
+        (declaration.modifiers.includes("default") && exportedDefaultUnits.has(declaration.unit.join("\0")));
+      if (isExported) {
+        declarations[i] = {
+          ...declaration,
+          relations: [...declaration.relations, { relation: "exported", target: declaration.unit }],
+        };
+      }
+    }
+  }
+
   addAssignable(declarations);
   if (implementations) {
     addImplementations(facts, declarations);
   }
 
-  return {
+  const tags: string[] = [];
+  if (testMatchers !== undefined) {
+    tags.push(TAG_TEST);
+  }
+  if (includeDirectives) {
+    tags.push(TAG_USE_CLIENT, TAG_USE_SERVER);
+  }
+
+  let factSet: FactSet = {
     separator: "/",
     units: ordered.map((unit) => unit.path),
     unitLines,
@@ -369,7 +702,7 @@ function analyse(
     items,
     kinds: members ? [...KINDS, MEMBER_KIND] : [...KINDS],
     markers: [...MARKERS],
-    tags: [],
+    tags,
     facts,
     declarations,
     itemKinds: [...ITEM_KINDS],
@@ -380,6 +713,392 @@ function analyse(
     attachedPrefixes: ATTACHED_PREFIXES,
     hiddenPrefixes: HIDDEN_PREFIXES,
   };
+  if (styleUnits.length > 0) {
+    const styleEntries: { readonly path: Path; readonly lines: number }[] = [];
+    for (const styleUnit of styleUnits) {
+      const text = readFileSync(styleUnit.file, "utf8");
+      const rel = styleUnit.path.join("/");
+      const isTest = testMatchers !== undefined && testMatchers.some((matcher) => matcher.test(rel));
+      const styleTags: readonly string[] = isTest ? [TAG_TEST] : [];
+      styleEntries.push({ path: styleUnit.path, lines: countLines(text) });
+      facts.push(...parseStyleImports(text).map((imp) => styleFact(styleUnit.path, rel, styleUnit.file, imp, styleTags, lookup)));
+    }
+    const combined = [
+      ...ordered.map((unit, index) => ({ path: unit.path, lines: unitLines[index] ?? 0 })),
+      ...styleEntries,
+    ].sort((a, b) => compare(a.path.join("/"), b.path.join("/")));
+    factSet = {
+      ...factSet,
+      units: combined.map((entry) => entry.path),
+      unitLines: combined.map((entry) => entry.lines),
+      unitFiles: combined.map((entry) => entry.path.join("/")),
+    };
+  }
+
+  return { facts: factSet, clientFiles, serverFiles };
+}
+
+/** Walks `root` to find stylesheet files that are not already compiler units. */
+function discoverStyleUnits(root: string, existingPaths: ReadonlySet<string>): KnownUnit[] {
+  const found: KnownUnit[] = [];
+  const walk = (current: string, rel: string): void => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name)) {
+          walk(path.join(current, entry.name), rel === "" ? entry.name : `${rel}/${entry.name}`);
+        }
+        continue;
+      }
+      if (!entry.isFile() || !isStyleFile(entry.name)) {
+        continue;
+      }
+      const nextRel = rel === "" ? entry.name : `${rel}/${entry.name}`;
+      if (!existingPaths.has(nextRel)) {
+        found.push({ path: nextRel.split("/"), file: path.join(current, entry.name) });
+      }
+    }
+  };
+  walk(root, "");
+  found.sort((a, b) => compare(a.path.join("/"), b.path.join("/")));
+  return found;
+}
+
+/** Builds a reference fact for one stylesheet `@import`/`@use`/`@forward` or `<style src>`. */
+function styleFact(
+  unitPath: Path,
+  file: string,
+  fromFile: string,
+  imp: StyleImport,
+  tags: readonly string[],
+  lookup: UnitLookup,
+): Fact {
+  const resolved = resolveStyleSpecifier(imp.specifier, fromFile, lookup);
+  return {
+    unit: unitPath,
+    file,
+    line: imp.line,
+    column: imp.column,
+    tags: [...tags],
+    ...(resolved.note !== undefined ? { note: resolved.note } : {}),
+    what: { type: "reference", target: resolved.target, aliases: [], kind: "import", certainty: "exact" },
+  };
+}
+
+/** Resolves a stylesheet specifier to a project stylesheet unit or an npm package. */
+function resolveStyleSpecifier(
+  specifier: string,
+  fromFile: string,
+  lookup: UnitLookup,
+): { readonly target: Path; readonly note?: string } {
+  const clean = specifier.trim().replace(/[?#].*$/, "");
+  const isRootRelative = clean.startsWith("/");
+  const basePath = isRootRelative ? path.join(lookup.root, clean.slice(1)) : path.resolve(path.dirname(fromFile), clean);
+  if (!clean.startsWith("~")) {
+    const matched = probeStyleUnit(basePath, path.extname(fromFile).toLowerCase(), lookup);
+    if (matched !== undefined) {
+      return { target: matched.path };
+    }
+  }
+  if (isRelative(clean) || isRootRelative) {
+    const target = path.relative(lookup.root, basePath).split(path.sep);
+    const exists = existsSync(basePath) && statSync(basePath).isFile();
+    return exists ? { target } : { target, note: NOT_RESOLVED };
+  }
+  const pkgSpec = clean.startsWith("~") ? clean.slice(1) : clean;
+  const segments = pkgSpec.split("/");
+  const pkgCount = pkgSpec.startsWith("@") ? 2 : 1;
+  return { target: [packageSegment(segments.slice(0, pkgCount).join("/")), ...segments.slice(pkgCount)] };
+}
+
+/** Looks up a stylesheet unit by exact path, extension completion, Sass `_partial`, or directory index. */
+function probeStyleUnit(basePath: string, preferredExt: string, lookup: UnitLookup): KnownUnit | undefined {
+  const exact = lookup.unit(basePath);
+  if (exact !== undefined) {
+    return exact;
+  }
+  const extensions = STYLE_EXTENSIONS.includes(preferredExt as (typeof STYLE_EXTENSIONS)[number])
+    ? [preferredExt, ...STYLE_EXTENSIONS.filter((ext) => ext !== preferredExt)]
+    : [...STYLE_EXTENSIONS];
+  const dir = path.dirname(basePath);
+  const name = path.basename(basePath);
+  const candidates: string[] = [];
+  for (const ext of extensions) {
+    candidates.push(basePath + ext);
+  }
+  if (!name.startsWith("_")) {
+    candidates.push(path.join(dir, `_${name}`));
+    for (const ext of extensions) {
+      candidates.push(path.join(dir, `_${name}${ext}`));
+    }
+  }
+  for (const ext of extensions) {
+    candidates.push(path.join(basePath, `index${ext}`));
+    candidates.push(path.join(basePath, `_index${ext}`));
+  }
+  for (const candidate of candidates) {
+    const hit = lookup.unit(candidate);
+    if (hit !== undefined) {
+      return hit;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Reads the ECMAScript directive prologue from the compiler's parsed statements and returns
+ * {@link TAG_USE_CLIENT} or {@link TAG_USE_SERVER} if `"use client"` or `"use server"` is present.
+ */
+function fileDirective(sourceFile: SourceFile): typeof TAG_USE_CLIENT | typeof TAG_USE_SERVER | undefined {
+  let found: typeof TAG_USE_CLIENT | typeof TAG_USE_SERVER | undefined;
+  let stopped = false;
+  sourceFile.forEachChild((child) => {
+    if (stopped || found !== undefined) {
+      return;
+    }
+    if (child.kind !== SyntaxKind.ExpressionStatement) {
+      stopped = true;
+      return;
+    }
+    const expr = (child as { readonly expression?: Node }).expression;
+    if (expr === undefined || expr.kind !== SyntaxKind.StringLiteral) {
+      stopped = true;
+      return;
+    }
+    // Check raw source text so escaped string literals (e.g. `"use\x20client"`) do not match.
+    const raw = sourceFile.text.slice(expr.getStart(sourceFile), expr.end);
+    if (raw === '"use client"' || raw === "'use client'") {
+      found = TAG_USE_CLIENT;
+    } else if (raw === '"use server"' || raw === "'use server'") {
+      found = TAG_USE_SERVER;
+    }
+  });
+  return found;
+}
+
+const ENTRY_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+
+/** Finds the relative unit paths that act as public package entry points for `exported()` / `mustBeExported()`. */
+function discoverEntryUnits(
+  root: string,
+  projects: readonly CompilerProject[],
+  ordered: readonly Unit[],
+  explicit: readonly string[] | undefined,
+): Set<string> {
+  const relSet = new Set(ordered.map((unit) => unit.path.join("/")));
+  const entries = new Set<string>();
+  if (explicit !== undefined) {
+    const matchers = explicit.map(compilePathGlob);
+    for (const rel of relSet) {
+      if (matchers.some((matcher) => matcher.test(rel))) {
+        entries.add(rel);
+      }
+    }
+    return entries;
+  }
+  // Collect candidate package directories (root + directory of each loaded tsconfig).
+  const pkgDirs = new Set<string>([root]);
+  for (const project of projects) {
+    const dir = path.dirname(project.configFile);
+    if (!path.relative(root, dir).startsWith("..")) {
+      pkgDirs.add(dir);
+    }
+  }
+  const matchSingle = (pkgDir: string, target: string): string | undefined => {
+    const stripped = target.replace(/^\.\//, "");
+    const abs = path.resolve(pkgDir, stripped);
+    const rel = path.relative(root, abs).split(path.sep).join("/");
+    if (relSet.has(rel)) {
+      return rel;
+    }
+    const stem = rel.replace(/\.(?:d\.[cm]?ts|[cm]?js)$/, "");
+    const candidates = [stem];
+    const distMatch = /^(.*\/)?(?:dist|build|lib|out)\/(.+)$/.exec(stem);
+    if (distMatch !== null) {
+      candidates.push(`${distMatch[1] ?? ""}src/${distMatch[2]}`, `${distMatch[1] ?? ""}${distMatch[2]}`);
+    }
+    for (const base of candidates) {
+      for (const ext of ENTRY_EXTENSIONS) {
+        if (relSet.has(`${base}${ext}`)) {
+          return `${base}${ext}`;
+        }
+      }
+    }
+    return undefined;
+  };
+  const matchWildcard = (pkgDir: string, target: string): Map<string, string> => {
+    const stripped = target.replace(/^\.\//, "");
+    const abs = path.resolve(pkgDir, stripped);
+    const rel = path.relative(root, abs).split(path.sep).join("/");
+    const byCapture = new Map<string, string>();
+    const matchedFiles = new Set<string>();
+    const collectTier = (patterns: readonly string[]): void => {
+      for (const pattern of patterns) {
+        const parts = pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"));
+        if (parts.length < 2) {
+          continue;
+        }
+        const re = new RegExp(`^${parts[0] as string}(.+)${parts.slice(1).join("(?:\\1)")}$`);
+        for (const candidate of relSet) {
+          if (matchedFiles.has(candidate)) {
+            continue;
+          }
+          const hit = re.exec(candidate);
+          if (hit !== null) {
+            matchedFiles.add(candidate);
+            if (!byCapture.has(hit[1] as string)) {
+              byCapture.set(hit[1] as string, candidate);
+            }
+          }
+        }
+      }
+    };
+    collectTier([rel]);
+    const stem = rel.replace(/\.(?:d\.[cm]?ts|[cm]?js)$/, "");
+    collectTier(ENTRY_EXTENSIONS.map((ext) => `${stem}${ext}`));
+    const distMatch = /^(.*\/)?(?:dist|build|lib|out)\/(.+)$/.exec(stem);
+    if (distMatch !== null) {
+      collectTier(ENTRY_EXTENSIONS.map((ext) => `${distMatch[1] ?? ""}src/${distMatch[2]}${ext}`));
+      collectTier(ENTRY_EXTENSIONS.map((ext) => `${distMatch[1] ?? ""}${distMatch[2]}${ext}`));
+    }
+    return byCapture;
+  };
+  for (const pkgDir of pkgDirs) {
+    let foundInDir = false;
+    const pkgFile = path.join(pkgDir, "package.json");
+    if (existsSync(pkgFile)) {
+      try {
+        const manifest = JSON.parse(readFileSync(pkgFile, "utf8")) as Record<string, unknown>;
+        const hasExports = manifest["exports"] !== undefined && manifest["exports"] !== null;
+        if (hasExports) {
+          foundInDir = true;
+          const exportEntries = collectExportEntries(manifest["exports"]);
+          const exactKeys = new Set(exportEntries.filter((e) => !e.key.includes("*")).map((e) => e.key));
+          const wildcards = exportEntries
+            .filter((e) => e.key.includes("*"))
+            .sort((a, b) => wildcardSpecificity(b.key) - wildcardSpecificity(a.key));
+          for (const entry of exportEntries) {
+            if (entry.key.includes("*") || entry.targets === null) {
+              continue;
+            }
+            for (const target of entry.targets) {
+              const matched = matchSingle(pkgDir, target);
+              if (matched !== undefined) {
+                entries.add(matched);
+              }
+            }
+          }
+          for (let wi = 0; wi < wildcards.length; wi += 1) {
+            const entry = wildcards[wi] as ExportEntry;
+            if (entry.targets === null) {
+              continue;
+            }
+            const star = entry.key.indexOf("*");
+            const keyPrefix = entry.key.slice(0, star);
+            const keySuffix = entry.key.slice(star + 1);
+            const moreSpecific = wildcards.slice(0, wi);
+            for (const target of entry.targets) {
+              if (!target.includes("*")) {
+                const matched = matchSingle(pkgDir, target);
+                if (matched !== undefined) {
+                  entries.add(matched);
+                }
+                continue;
+              }
+              for (const [captured, matched] of matchWildcard(pkgDir, target)) {
+                const subpath = `${keyPrefix}${captured}${keySuffix}`;
+                if (exactKeys.has(subpath) || moreSpecific.some((other) => matchesExportPattern(other.key, subpath))) {
+                  continue;
+                }
+                entries.add(matched);
+              }
+            }
+          }
+        } else {
+          for (const field of ["source", "module", "main"] as const) {
+            if (typeof manifest[field] === "string") {
+              const matched = matchSingle(pkgDir, manifest[field] as string);
+              if (matched !== undefined) {
+                entries.add(matched);
+                foundInDir = true;
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore unreadable package.json here; readDependencies handles strict manifest checks.
+      }
+    }
+    if (!foundInDir) {
+      const prefix = path.relative(root, pkgDir).split(path.sep).join("/");
+      const basePrefix = prefix === "" ? "" : `${prefix}/`;
+      for (const base of [`${basePrefix}src/index`, `${basePrefix}index`]) {
+        for (const ext of ENTRY_EXTENSIONS) {
+          if (relSet.has(`${base}${ext}`)) {
+            entries.add(`${base}${ext}`);
+            foundInDir = true;
+            break;
+          }
+        }
+        if (foundInDir) {
+          break;
+        }
+      }
+    }
+  }
+  return entries;
+}
+
+interface ExportEntry {
+  readonly key: string;
+  readonly targets: readonly string[] | null;
+}
+
+function collectExportEntries(value: unknown): ExportEntry[] {
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    const keys = Object.keys(value);
+    if (keys.length > 0 && keys.every((key) => key.startsWith("."))) {
+      return Object.entries(value).map(([key, target]) => {
+        if (target === null) {
+          return { key, targets: null };
+        }
+        const targets: string[] = [];
+        collectExportStrings(target, targets);
+        return { key, targets: targets.length > 0 ? targets : null };
+      });
+    }
+  }
+  const targets: string[] = [];
+  collectExportStrings(value, targets);
+  return [{ key: ".", targets: targets.length > 0 ? targets : null }];
+}
+
+function wildcardSpecificity(pattern: string): number {
+  const star = pattern.indexOf("*");
+  return star * 1000 + (pattern.length - star - 1);
+}
+
+function matchesExportPattern(pattern: string, subpath: string): boolean {
+  const star = pattern.indexOf("*");
+  if (star === -1) {
+    return pattern === subpath;
+  }
+  const prefix = pattern.slice(0, star);
+  const suffix = pattern.slice(star + 1);
+  return subpath.length > prefix.length + suffix.length && subpath.startsWith(prefix) && subpath.endsWith(suffix);
+}
+
+function collectExportStrings(value: unknown, out: string[]): void {
+  if (typeof value === "string") {
+    out.push(value);
+  } else if (Array.isArray(value)) {
+    for (const entry of value) {
+      collectExportStrings(entry, out);
+    }
+  } else if (typeof value === "object" && value !== null) {
+    for (const entry of Object.values(value)) {
+      collectExportStrings(entry, out);
+    }
+  }
 }
 
 /**
@@ -428,7 +1147,13 @@ function addImplementations(facts: Fact[], declarations: readonly Declaration[])
     }
     for (const tie of declaration.relations) {
       if (tie.relation === "assignable-to") {
-        below.set(key(tie.target), [...(below.get(key(tie.target)) ?? []), declaration]);
+        const targetKey = key(tie.target);
+        let list = below.get(targetKey);
+        if (list === undefined) {
+          list = [];
+          below.set(targetKey, list);
+        }
+        list.push(declaration);
       }
     }
   }
@@ -474,10 +1199,12 @@ function compare(a: string, b: string): number {
 
 class UnitLookup {
   readonly root: string;
-  private readonly byFile = new Map<string, Unit>();
+  private readonly units: readonly KnownUnit[];
+  private readonly byFile = new Map<string, KnownUnit>();
 
-  constructor(root: string, units: readonly Unit[]) {
+  constructor(root: string, units: readonly KnownUnit[]) {
     this.root = root;
+    this.units = units;
     for (const unit of units) {
       this.byFile.set(unit.file, unit);
       // The compiler names files by a canonical path, which is lower case on file systems
@@ -486,19 +1213,19 @@ class UnitLookup {
     }
   }
 
-  unit(file: string | undefined): Unit | undefined {
+  unit(file: string | undefined): KnownUnit | undefined {
     return file === undefined ? undefined : (this.byFile.get(file) ?? this.byFile.get(file.toLowerCase()));
   }
 
   /** The units whose file, as an absolute name with `/`, the test accepts, in the order of their paths. */
-  matching(test: RegExp): Unit[] {
-    const found = new Set<Unit>();
-    for (const unit of this.byFile.values()) {
+  matching(test: RegExp): KnownUnit[] {
+    const found: KnownUnit[] = [];
+    for (const unit of this.units) {
       if (test.test(unit.file.split(path.sep).join("/"))) {
-        found.add(unit);
+        found.push(unit);
       }
     }
-    return [...found].sort((a, b) => compare(a.path.join("/"), b.path.join("/")));
+    return found;
   }
 }
 
@@ -512,13 +1239,26 @@ function factsOfFile(
   lookup: UnitLookup,
   resolveMembers: boolean,
   resolveUses: boolean,
-): { facts: Fact[]; exportNames: string[]; declarations: Declaration[] } {
+  fileTags: readonly string[],
+  isEntry: boolean,
+): { facts: Fact[]; exportNames: string[]; declarations: Declaration[]; exportedTargets: Path[]; exportedDefaultUnits: Path[] } {
   const project = unit.project;
+  const file = unit.path.join("/");
   // A TypeScript file is read without a visit of the nodes that cannot name a module.
   const prune = /\.[cm]?tsx?$/.test(unit.file);
   const uses = collectModuleUses(sourceFile, prune);
-  const bindings = uses.flatMap((use) => (use.namespace !== undefined ? [{ use, binding: use.namespace }] : []));
-  const members = collectMemberUses(sourceFile, new Set(bindings.map(({ binding }) => binding.local)), prune);
+  const bindingsByName = new Map<string, { readonly use: ModuleUse; readonly binding: NonNullable<ModuleUse["namespace"]>; readonly useIndex: number }[]>();
+  uses.forEach((use, useIndex) => {
+    if (use.namespace !== undefined) {
+      let list = bindingsByName.get(use.namespace.local);
+      if (list === undefined) {
+        list = [];
+        bindingsByName.set(use.namespace.local, list);
+      }
+      list.push({ use, binding: use.namespace, useIndex });
+    }
+  });
+  const members = collectMemberUses(sourceFile, new Set(bindingsByName.keys()), prune);
 
   // One round trip to the compiler for every node of this file that needs a symbol.
   const nodes: Node[] = [];
@@ -546,12 +1286,14 @@ function factsOfFile(
   // The compiler says whether the file exports an item. A member has its visibility in its syntax.
   const askedDeclared = declared.map((item) => ({ at: item.member === undefined ? ask(item.at) : undefined, ties: item.ties.map((tie) => ask(tie.from?.specifier ?? tie.node)) }));
   const pathOf = (item: (typeof declared)[number]): Path => [...unit.path, ...(item.member !== undefined ? [exportSegment(item.member.owner)] : []), exportSegment(item.name)];
-  const sites = resolveUses ? collectNameSites(sourceFile, uses) : [];
+  const sites = resolveUses ? collectNameSites(sourceFile, uses, prune) : [];
   const askedSites = sites.map((site) => (site.shorthand === undefined ? ask(site.node) : undefined));
   // The innermost item around a position: a member comes after its class, and is inside it.
+  let declaredSpans: { readonly start: number; readonly end: number; readonly path: Path }[] | undefined;
   const itemAt = (position: number): Path | undefined => {
-    const around = declared.findLast((item) => item.whole.getStart(sourceFile) <= position && position < item.whole.end);
-    return around === undefined ? undefined : pathOf(around);
+    declaredSpans ??= declared.map((item) => ({ start: item.whole.getStart(sourceFile), end: item.whole.end, path: pathOf(item) }));
+    const around = declaredSpans.findLast((span) => span.start <= position && position < span.end);
+    return around?.path;
   };
   const symbols = project.symbolsAt(nodes);
   const symbol = (index: number | undefined): TsSymbol | undefined => (index === undefined ? undefined : symbols[index]);
@@ -565,10 +1307,10 @@ function factsOfFile(
     return {
       unit: unit.path,
       ...(item !== undefined ? { item } : {}),
-      file: unit.path.join("/"),
+      file,
       line: position.line + 1,
       column: position.character + 1,
-      tags: [],
+      tags: [...fileTags],
       ...(note !== undefined ? { note } : {}),
     };
   };
@@ -614,7 +1356,13 @@ function factsOfFile(
 
   const resolved = new Map<ModuleUse, ResolvedModule>();
   // The paths of each imported name, by its symbol, for the relations of the declarations.
-  const imported: { readonly symbol: TsSymbol; readonly paths: Path[]; readonly kind: Kind; readonly note: string | undefined }[] = [];
+  const imported = new Map<unknown, { readonly symbol: TsSymbol; readonly paths: Path[]; readonly kind: Kind; readonly note: string | undefined }>();
+  const recordImport = (entry: { readonly symbol: TsSymbol; readonly paths: Path[]; readonly kind: Kind; readonly note: string | undefined }): void => {
+    const key = project.symbolKey(entry.symbol);
+    if (!imported.has(key)) {
+      imported.set(key, entry);
+    }
+  };
   uses.forEach((use, index) => {
     const indexes = asked[index] as (typeof asked)[number];
     // A `require` that is declared in the project is a local function, not Node's.
@@ -656,21 +1404,24 @@ function factsOfFile(
     const bound = use.namespace === undefined ? undefined : symbol(indexes.namespace);
     if (use.namespace !== undefined && bound !== undefined) {
       // A use of the name of a namespace import as a value is a use of the module.
-      imported.push({ symbol: bound, paths: [module.base, ...(module.fileBase !== undefined ? [module.fileBase] : [])], kind: use.namespace.kind, note: module.note });
+      recordImport({ symbol: bound, paths: [module.base, ...(module.fileBase !== undefined ? [module.fileBase] : [])], kind: use.namespace.kind, note: module.note });
     }
     if (use.whole) {
       const note = computed === "constant" && module.note === NOT_RESOLVED ? undefined : module.note;
       add(use.at, use.kind, module.base, module.fileBase !== undefined ? [module.fileBase] : [], note);
     }
+    const targetIsStyle = isStyleFile(module.base[module.base.length - 1] ?? "");
     use.names.forEach((name, nameIndex) => {
       const target = [...module.base, exportSegment(name.exported)];
       const aliases: Path[] = module.fileBase !== undefined ? [[...module.fileBase, exportSegment(name.exported)]] : [];
       const from = name.specifier === true ? { module: symbol(indexes.specifier), name: name.exported } : undefined;
       const nameSymbol = symbol(indexes.names[nameIndex]);
-      aliases.push(...declarations(nameSymbol, project, lookup, false, from));
+      if (!targetIsStyle) {
+        aliases.push(...declarations(nameSymbol, project, lookup, false, from));
+      }
       add(name.node, name.kind, target, aliases, module.note);
       if (nameSymbol !== undefined) {
-        imported.push({ symbol: nameSymbol, paths: [target, ...aliases], kind: name.kind, note: module.note });
+        recordImport({ symbol: nameSymbol, paths: [target, ...aliases], kind: name.kind, note: module.note });
       }
     });
   });
@@ -678,7 +1429,7 @@ function factsOfFile(
   // A use of a name that an import binds is an import of what the name stands for.
   sites.forEach((site, index) => {
     const used = site.shorthand !== undefined ? project.shorthandValueAt(site.shorthand) : symbol(askedSites[index]);
-    const entry = used === undefined ? undefined : imported.find((name) => project.same(name.symbol, used));
+    const entry = used === undefined ? undefined : imported.get(project.symbolKey(used));
     const [target, ...aliases] = entry?.paths ?? [];
     if (entry !== undefined && target !== undefined) {
       add(site.node, entry.kind, target, aliases, entry.note);
@@ -707,8 +1458,8 @@ function factsOfFile(
       const same = objectSymbol !== undefined && declared !== undefined && project.same(objectSymbol, declared);
       objectSymbol = same ? symbol(indexes.alias.of) : undefined;
     }
-    const owner = bindings.find(({ use, binding }) => {
-      const bindingSymbol = symbol(asked[uses.indexOf(use)]?.namespace);
+    const owner = bindingsByName.get(member.objectName)?.find(({ useIndex, binding }) => {
+      const bindingSymbol = symbol(asked[useIndex]?.namespace);
       return binding.local === member.objectName && objectSymbol !== undefined && bindingSymbol !== undefined && project.same(bindingSymbol, objectSymbol);
     });
     const module = owner !== undefined ? resolved.get(owner.use) : undefined;
@@ -725,13 +1476,22 @@ function factsOfFile(
   const module = symbol(own);
   const exports = module === undefined ? new Map<string, TsSymbol>() : project.exportsOf(module);
   // What the exports of the file stand for, asked only when a declaration has no `export`.
-  let exported: TsSymbol[] | undefined;
+  let exported: Set<unknown> | undefined;
   const isExported = (own: TsSymbol | undefined): boolean => {
     if (own === undefined || exports.size === 0) {
       return false;
     }
-    exported ??= [...exports.values()].flatMap((entry) => [entry, project.immediateAlias(entry) ?? entry]);
-    return exported.some((entry) => project.same(entry, own));
+    if (exported === undefined) {
+      exported = new Set();
+      for (const entry of exports.values()) {
+        exported.add(project.symbolKey(entry));
+        const aliased = project.immediateAlias(entry);
+        if (aliased !== undefined) {
+          exported.add(project.symbolKey(aliased));
+        }
+      }
+    }
+    return exported.has(project.symbolKey(own));
   };
   const items = declared.map((item, index): Declaration => {
     const indexes = askedDeclared[index] as (typeof askedDeclared)[number];
@@ -744,7 +1504,7 @@ function factsOfFile(
       if (tied !== undefined && project.isTypeParameter(tied)) {
         return;
       }
-      const entry = tied === undefined ? undefined : imported.find((name) => project.same(name.symbol, tied));
+      const entry = tied === undefined ? undefined : imported.get(project.symbolKey(tied));
       const paths = entry !== undefined ? entry.paths : declarations(tied, project, lookup, true);
       for (const target of paths) {
         if (!relations.some((known) => known.relation === tie.relation && samePath(known.target, target))) {
@@ -757,18 +1517,40 @@ function factsOfFile(
       path: pathOf(item),
       name: item.name,
       unit: unit.path,
-      file: unit.path.join("/"),
+      file,
       line: position.line + 1,
       column: position.character + 1,
       endLine: sourceFile.getLineAndCharacterOfPosition(item.whole.end).line + 1,
-      tags: [],
+      tags: [...fileTags],
       kind: item.kind,
       visibility: item.member?.visibility ?? (item.exported || isExported(symbol(indexes.at)) ? "exported" : "local"),
       relations,
       modifiers: [...item.modifiers],
     };
   });
-  return { facts, exportNames: [...exports.keys()], declarations: items };
+  const exportedTargets: Path[] = [];
+  const exportedDefaultUnits: Path[] = [];
+  if (isEntry) {
+    for (const [, entry] of exports) {
+      const places = declarations(entry, project, lookup, true);
+      exportedTargets.push(...places);
+      let resolved: TsSymbol | undefined = entry;
+      for (let hop = 0; hop < 16 && resolved !== undefined; hop += 1) {
+        const next = project.immediateAlias(resolved);
+        if (next === undefined) {
+          break;
+        }
+        resolved = next;
+      }
+      if (resolved?.name === "default") {
+        const declUnit = lookup.unit(declaredFile(resolved, project));
+        if (declUnit !== undefined) {
+          exportedDefaultUnits.push(declUnit.path);
+        }
+      }
+    }
+  }
+  return { facts, exportNames: [...exports.keys()], declarations: items, exportedTargets, exportedDefaultUnits };
 }
 
 function samePath(a: Path, b: Path): boolean {
@@ -900,6 +1682,22 @@ function patternTargets(pattern: string, from: Unit, lookup: UnitLookup, glob: b
 function resolveModule(specifier: string, from: Unit, resolvedFile: string | undefined, lookup: UnitLookup, asset = false): ResolvedModule {
   let target = lookup.unit(resolvedFile);
   const relative = isRelative(specifier);
+  const bare = specifier.replace(/[?#].*$/, "");
+  // An ambient `declare module "*.css"` in a `.d.ts` file resolves to that `.d.ts` file
+  // rather than the stylesheet on disk. When stylesheets are loaded, prefer the stylesheet unit.
+  if (isStyleFile(bare) && (resolvedFile === undefined || resolvedFile.endsWith(".d.ts"))) {
+    if (relative || path.isAbsolute(specifier)) {
+      const styleHit = lookup.unit(path.resolve(path.dirname(from.file), bare));
+      if (styleHit !== undefined) {
+        return { base: styleHit.path };
+      }
+    } else if (matchesPaths(specifier, from.project.options["paths"])) {
+      const styleHit = resolvePathsUnit(specifier, from, lookup);
+      if (styleHit !== undefined) {
+        return { base: styleHit.path };
+      }
+    }
+  }
 
   if (relative || path.isAbsolute(specifier)) {
     if (target !== undefined) {
@@ -910,6 +1708,9 @@ function resolveModule(specifier: string, from: Unit, resolvedFile: string | und
     const start = path.resolve(path.dirname(from.file), specifier);
     // The file of `new URL(..)` is named in full.
     target = lookup.unit(asset ? start : probe(start)) ?? lookup.unit(probe(start));
+    if (target === undefined && specifier.includes("?")) {
+      target = lookup.unit(path.resolve(path.dirname(from.file), specifier.replace(/[?#].*$/, "")));
+    }
     if (target !== undefined) {
       return { base: target.path };
     }
@@ -930,6 +1731,10 @@ function resolveModule(specifier: string, from: Unit, resolvedFile: string | und
   if (specifier.startsWith("#") || matchesPaths(specifier, from.project.options["paths"]) || isBelowBaseUrl(specifier, resolvedFile, from)) {
     if (target !== undefined) {
       return { base: target.path };
+    }
+    const aliased = resolvePathsUnit(specifier, from, lookup);
+    if (aliased !== undefined) {
+      return { base: aliased.path };
     }
     return resolvedFile !== undefined
       ? { base: path.relative(lookup.root, resolvedFile).split(path.sep) }
@@ -990,4 +1795,51 @@ function matchesPaths(specifier: string, paths: unknown): boolean {
     const suffix = pattern.slice(star + 1);
     return specifier.length >= prefix.length + suffix.length && specifier.startsWith(prefix) && specifier.endsWith(suffix);
   });
+}
+
+/** Resolves a tsconfig `paths` alias directly to a known unit (such as a stylesheet) when the compiler did not resolve it. */
+function resolvePathsUnit(specifier: string, from: Unit, lookup: UnitLookup): KnownUnit | undefined {
+  const paths = from.project.options["paths"];
+  if (typeof paths !== "object" || paths === null) {
+    return undefined;
+  }
+  const clean = specifier.replace(/[?#].*$/, "");
+  const configDir = path.dirname(from.project.configFile);
+  const pathsBase = from.project.options["pathsBasePath"];
+  const baseUrl = from.project.options["baseUrl"];
+  const baseDir =
+    typeof pathsBase === "string" ? pathsBase : typeof baseUrl === "string" ? path.resolve(configDir, baseUrl) : configDir;
+  for (const [pattern, rawTargets] of Object.entries(paths)) {
+    if (!Array.isArray(rawTargets)) {
+      continue;
+    }
+    const star = pattern.indexOf("*");
+    let matched: string | undefined;
+    if (star === -1) {
+      if (pattern === clean) {
+        matched = "";
+      }
+    } else {
+      const prefix = pattern.slice(0, star);
+      const suffix = pattern.slice(star + 1);
+      if (clean.length >= prefix.length + suffix.length && clean.startsWith(prefix) && clean.endsWith(suffix)) {
+        matched = clean.slice(prefix.length, clean.length - suffix.length);
+      }
+    }
+    if (matched === undefined) {
+      continue;
+    }
+    for (const rawTarget of rawTargets) {
+      if (typeof rawTarget !== "string") {
+        continue;
+      }
+      const mapped = rawTarget.includes("*") ? rawTarget.replace("*", matched) : rawTarget;
+      const candidate = path.resolve(baseDir, mapped);
+      const hit = lookup.unit(candidate) ?? probeStyleUnit(candidate, "", lookup);
+      if (hit !== undefined) {
+        return hit;
+      }
+    }
+  }
+  return undefined;
 }

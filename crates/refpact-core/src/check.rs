@@ -325,15 +325,20 @@ impl<'a> Setup<'a> {
     /// Visibilities: an empty list is an error, and so is a visibility that the front end
     /// does not produce.
     pub fn visibilities(&mut self, visibilities: &[String]) {
+        self.visibilities_with_role(visibilities, Role::Visibility);
+    }
+
+    /// Like [`Setup::visibilities`], naming `role` in any error.
+    pub fn visibilities_with_role(&mut self, visibilities: &[String], role: Role) {
         if visibilities.is_empty() {
-            self.error(ErrorCode::EmptyList, Some(Role::Visibility), None);
+            self.error(ErrorCode::EmptyList, Some(role), None);
         }
         let known = &self.facts.visibilities;
         unknown_values(
             visibilities,
             known,
             ErrorCode::UnknownVisibility,
-            Role::Visibility,
+            role,
             self.errors,
         );
     }
@@ -370,17 +375,27 @@ impl<'a> Setup<'a> {
     /// list is an error, and so is a pattern that is not valid or that matches within no
     /// target of the relation in the declarations.
     pub fn related(&mut self, relation: &str, paths: &[RawPattern]) -> Vec<Pattern> {
+        self.related_with_role(relation, paths, Role::Related)
+    }
+
+    /// Like [`Setup::related`], naming `role` in any error.
+    pub fn related_with_role(
+        &mut self,
+        relation: &str,
+        paths: &[RawPattern],
+        role: Role,
+    ) -> Vec<Pattern> {
         let facts = self.facts;
         self.relation(relation);
         if paths.is_empty() {
-            self.error(ErrorCode::EmptyList, Some(Role::Related), None);
+            self.error(ErrorCode::EmptyList, Some(role), None);
         }
         let mut valid = Vec::new();
         for raw in paths {
             match Pattern::new(raw) {
                 None => self
                     .errors
-                    .push(invalid_pattern(raw, Role::Related, &facts.separator)),
+                    .push(invalid_pattern(raw, role, &facts.separator)),
                 Some(pattern) => {
                     let found = facts.declarations.iter().any(|declaration| {
                         declaration.relations.iter().any(|tie| {
@@ -390,7 +405,7 @@ impl<'a> Setup<'a> {
                     if !found {
                         self.error(
                             ErrorCode::PatternMatchesNothing,
-                            Some(Role::Related),
+                            Some(role),
                             Some(join(raw, &facts.separator)),
                         );
                     }
@@ -555,12 +570,18 @@ impl<'a> Scope<'a> {
     /// The declarations of the subjects that the rule sees, in order.
     pub fn declarations(&self) -> impl Iterator<Item = &'a Declaration> + 'a {
         let (filters, index, selected) = (self.filters, self.index, self.selected);
-        index.facts.declarations.iter().filter(move |declaration| {
-            index
-                .unit(&declaration.unit)
-                .is_some_and(|unit| selected[unit])
-                && !filters.ignores(&declaration.tags)
-        })
+        index
+            .facts
+            .declarations
+            .iter()
+            .enumerate()
+            .filter_map(move |(position, declaration)| {
+                (index
+                    .unit_of_declaration(position)
+                    .is_some_and(|unit| selected[unit])
+                    && !filters.ignores(&declaration.tags))
+                .then_some(declaration)
+            })
     }
 
     /// The paths of a reference, `[target, aliases..]`, each with its owner: the number of
@@ -587,19 +608,65 @@ impl<'a> Scope<'a> {
         node_of: impl Fn(usize) -> Option<usize>,
     ) -> Vec<Vec<Edge<'a>>> {
         let mut edges: Vec<Vec<Edge<'a>>> = (0..count).map(|_| Vec::new()).collect();
-        let mut known: NumberSet<(usize, usize)> = NumberSet::default();
-        for seen in self.references() {
-            let Some(from) = node_of(seen.unit) else {
+        if count == 0 {
+            return edges;
+        }
+        // Most facts of one node arrive in a contiguous run, so a per-run stamp deduplicates
+        // edges in O(1) without hashing. If a dense graph alternates heavily between nodes,
+        // fall back to a hash set to keep worst-case work linear in the number of facts.
+        let mut seen = vec![0u32; count];
+        let mut stamp = 0u32;
+        let mut current = usize::MAX;
+        let mut marked_revisits = 0usize;
+        let revisit_budget = count.saturating_mul(4).max(256);
+        let mut known: Option<NumberSet<(usize, usize)>> = None;
+        for seen_ref in self.references() {
+            let Some(from) = node_of(seen_ref.unit) else {
                 continue;
             };
-            for (target, owner) in self.owners(&seen) {
+            if known.is_none() && from != current {
+                current = from;
+                if !edges[from].is_empty() {
+                    marked_revisits += edges[from].len();
+                    if marked_revisits > revisit_budget {
+                        let mut table = NumberSet::default();
+                        for (node, list) in edges.iter().enumerate() {
+                            for edge in list {
+                                table.insert((node, edge.to));
+                            }
+                        }
+                        known = Some(table);
+                    }
+                }
+                if known.is_none() {
+                    stamp = stamp.wrapping_add(1);
+                    if stamp == 0 {
+                        seen.fill(0);
+                        stamp = 1;
+                    }
+                    for edge in &edges[from] {
+                        seen[edge.to] = stamp;
+                    }
+                }
+            }
+            for (target, owner) in self.owners(&seen_ref) {
                 let Some(to) = owner.and_then(&node_of) else {
                     continue;
                 };
-                if to != from && known.insert((from, to)) {
+                let fresh = match &mut known {
+                    Some(table) => to != from && table.insert((from, to)),
+                    None => {
+                        let unseen = to != from && seen[to] != stamp;
+                        if unseen {
+                            seen[to] = stamp;
+                        }
+                        unseen
+                    }
+                };
+                if fresh {
                     edges[from].push(Edge {
                         to,
-                        fact: seen.position,
+                        fact: seen_ref.position,
                         target,
                     });
                 }

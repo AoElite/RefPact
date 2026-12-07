@@ -2,7 +2,7 @@
 
 use crate::check::{Checker, NoReferences, Scope, Seen, Setup};
 use crate::cycles;
-use crate::error::Role;
+use crate::error::{ErrorCode, Role};
 use crate::model::{RawPattern, Targets};
 use crate::pattern::{Path, Pattern};
 use crate::violation::{Detail, Violation};
@@ -86,12 +86,16 @@ pub(crate) fn independent<'c>(
     cycles::at_least_two_nodes(Some(&slices), setup);
     Box::new(move |scope: &Scope<'_>| -> Vec<Violation> {
         let units = &scope.facts().units;
+        let slice_of_unit: Vec<Option<&[String]>> = units
+            .iter()
+            .enumerate()
+            .map(|(unit, path)| scope.selects(unit).then(|| slices.of(path)).flatten())
+            .collect();
         each_reference(scope, |seen| {
-            let own = slices.of(&seen.fact.unit)?;
+            let own = slice_of_unit[seen.unit]?;
             let (hit, _) = scope.owners(seen).find(|(_, owner)| {
                 owner
-                    .filter(|&owner| scope.selects(owner))
-                    .and_then(|owner| slices.of(&units[owner]))
+                    .and_then(|owner| slice_of_unit[owner])
                     .is_some_and(|other| other != own)
             })?;
             Some(uses(hit, seen))
@@ -107,17 +111,91 @@ pub(crate) fn only_used_by<'c>(
 ) -> Box<dyn Checker + 'c> {
     let users: Vec<Pattern> = setup.units(users, Role::User);
     Box::new(move |scope: &Scope<'_>| -> Vec<Violation> {
-        let units = &scope.facts().units;
+        let is_user: Vec<bool> = scope
+            .facts()
+            .units
+            .iter()
+            .map(|unit| users.iter().any(|user| user.matches(unit)))
+            .collect();
         scope
             .references()
-            .filter(|seen| {
-                !scope.selects(seen.unit)
-                    && !users.iter().any(|user| user.matches(&units[seen.unit]))
-            })
+            .filter(|seen| !scope.selects(seen.unit) && !is_user[seen.unit])
             .filter_map(|seen| {
                 let (hit, _) = scope
                     .owners(&seen)
                     .find(|(_, owner)| owner.is_some_and(|owner| scope.selects(owner)))?;
+                Some(scope.violation_at(seen.fact, uses(hit, &seen)))
+            })
+            .collect()
+    })
+}
+
+/// Code outside a slice may only refer to units of that slice through one of its entry units.
+/// References inside the same slice are allowed, and references that enter the slice through an
+/// entry unit (such as a barrel file or re-exporting module) are allowed even when their
+/// resolved alias points to an internal unit of that slice.
+pub(crate) fn only_entered_through<'c>(
+    slices: &'c [RawPattern],
+    entries: &'c [RawPattern],
+    setup: &mut Setup,
+) -> Box<dyn Checker + 'c> {
+    let slices = setup.slices(slices);
+    let entries = setup.units(entries, Role::Entry);
+    let units = &setup.facts().units;
+    let is_entry: Vec<bool> = units
+        .iter()
+        .map(|unit| entries.iter().any(|entry| entry.matches(unit)))
+        .collect();
+    if !setup.has_errors() {
+        let slice_of: Vec<Option<&[String]>> = units
+            .iter()
+            .enumerate()
+            .map(|(unit, path)| setup.selects(unit).then(|| slices.of(path)).flatten())
+            .collect();
+        // The rule can fail only if at least one slice has an internal (non-entry) unit AND
+        // there is at least one unit outside that slice that could refer to it.
+        let can_fail = slice_of.iter().enumerate().any(|(unit, slice)| {
+            let Some(slice) = slice else {
+                return false;
+            };
+            !is_entry[unit]
+                && slice_of
+                    .iter()
+                    .any(|other| other.map_or(true, |other| other != *slice))
+        });
+        if !can_fail {
+            setup.error(ErrorCode::NoSubjects, None, None);
+        }
+    }
+    Box::new(move |scope: &Scope<'_>| -> Vec<Violation> {
+        let units = &scope.facts().units;
+        let slice_of_unit: Vec<Option<&[String]>> = units
+            .iter()
+            .enumerate()
+            .map(|(unit, path)| scope.selects(unit).then(|| slices.of(path)).flatten())
+            .collect();
+        scope
+            .references()
+            .filter_map(|seen| {
+                let caller_slice = slice_of_unit[seen.unit];
+                let (hit, _) = scope.owners(&seen).find(|(_, owner)| {
+                    let Some(owner) = *owner else {
+                        return false;
+                    };
+                    let Some(target_slice) = slice_of_unit[owner] else {
+                        return false;
+                    };
+                    if Some(target_slice) == caller_slice || is_entry[owner] {
+                        return false;
+                    }
+                    // Entering through a barrel or re-export that is an entry of this slice is allowed.
+                    let entered_via_entry = scope.owners(&seen).any(|(_, other)| {
+                        other.is_some_and(|other| {
+                            slice_of_unit[other] == Some(target_slice) && is_entry[other]
+                        })
+                    });
+                    !entered_via_entry
+                })?;
                 Some(scope.violation_at(seen.fact, uses(hit, &seen)))
             })
             .collect()

@@ -1,19 +1,9 @@
 //! Five example rules, on the clean fixture.
 //! This file is the test code that a project writes.
 
-use std::sync::LazyLock;
+use refpact::{all_except, any_of, rule, unsafe_code};
 
-use refpact::{all_except, any_of, rule, unsafe_code, Crate};
-
-static APP: LazyLock<Crate> = LazyLock::new(|| {
-    Crate::options(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/rust/app"
-    ))
-    .resolving_members()
-    .load()
-    .unwrap()
-});
+use crate::fixtures::APP;
 
 #[test]
 fn frontend_passes_do_not_use_the_back_ends() {

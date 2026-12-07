@@ -12,6 +12,7 @@ readme = "../../README.md"
 # The tests read fixtures and conformance cases outside the crate, so they stay out.
 include = ["src/**", "tests/readme_examples.md", "README.md", "LICENSE"]
 publish.workspace = true
+autotests = false
 
 [dependencies]
 refpact-core = { path = "../refpact-core", version = "=0.6.0" }
@@ -21,3 +22,27 @@ proc-macro2.workspace = true
 [dev-dependencies]
 # Reads the conformance cases in tests/conformance.rs.
 serde_json.workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+
+[[test]]
+name = "baseline_update"
+path = "tests/baseline_update.rs"
+
+[[test]]
+name = "conformance"
+path = "tests/conformance.rs"
+
+[[test]]
+name = "fixtures_compile"
+path = "tests/fixtures_compile.rs"
+
+[[test]]
+name = "own_architecture"
+path = "tests/own_architecture.rs"
+
+[[test]]
+name = "readme_examples"
+path = "tests/readme_examples.rs"

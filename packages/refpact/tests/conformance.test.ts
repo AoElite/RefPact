@@ -40,7 +40,7 @@ function pathEquals(a: Path, b: Path): boolean {
 }
 
 /** The number of cases the directory holds. A harness that runs fewer cases must fail. */
-const EXPECTED_CASES = 305;
+const EXPECTED_CASES = 317;
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = { [key: string]: Json };
@@ -221,6 +221,8 @@ function items(json: JsonObject, separator: string): Items {
       demand = { type: "only-use", targets: targetsOf(given["only_use"], separator) };
     } else if (given["have_modifier"] !== undefined) {
       demand = { type: "have-modifier", modifiers: strings(given["have_modifier"], "have_modifier") };
+    } else if (given["have_visibility"] !== undefined) {
+      demand = { type: "have-visibility", visibilities: strings(given["have_visibility"], "have_visibility") };
     } else if (given["not_exceed_lines"] !== undefined) {
       demand = { type: "not-exceed-lines", lines: number(given["not_exceed_lines"], "not_exceed_lines") };
     } else {
@@ -229,10 +231,15 @@ function items(json: JsonObject, separator: string): Items {
   }
   return {
     ...(json["named"] !== undefined && { named: globs(json["named"]) }),
+    ...(json["except_named"] !== undefined && { exceptNamed: globs(json["except_named"]) }),
     ...(json["kinds"] !== undefined && { kinds: strings(json["kinds"], "kinds") }),
     ...(json["visibilities"] !== undefined && { visibilities: strings(json["visibilities"], "visibilities") }),
     ...(json["modifiers"] !== undefined && { modifiers: strings(json["modifiers"], "modifiers") }),
+    ...(json["without_modifiers"] !== undefined && { withoutModifiers: strings(json["without_modifiers"], "without_modifiers") }),
     ...(json["related"] !== undefined && { related: list(json["related"], "related").map((entry) => related(entry, separator)) }),
+    ...(json["without_related"] !== undefined && {
+      withoutRelated: list(json["without_related"], "without_related").map((entry) => related(entry, separator)),
+    }),
     must: demand,
   };
 }
@@ -260,6 +267,7 @@ function rule(json: JsonObject, separator: string): Rule {
     "must_not_contain",
     "must_be_acyclic",
     "must_be_independent",
+    "must_only_be_entered_through",
     "must_be_used",
     "must_not_reach",
     "must_be_reachable_from",
@@ -293,6 +301,15 @@ function rule(json: JsonObject, separator: string): Rule {
     case "must_be_independent":
       constraint = { type: "must-be-independent", slices: paths(object(value, key)["slices"], separator) };
       break;
+    case "must_only_be_entered_through": {
+      const entered = object(value, key);
+      constraint = {
+        type: "must-only-be-entered-through",
+        slices: paths(entered["slices"], separator),
+        entries: paths(entered["entries"], separator),
+      };
+      break;
+    }
     case "must_be_used":
       object(value, key);
       constraint = { type: "must-be-used" };
@@ -552,7 +569,12 @@ for (const { file, separator, facts, cases } of files) {
         if (testCase.diagram !== undefined) {
           // The nodes are the layers of the case, or the slices of the constraint (SPEC 4.17).
           const { constraint } = testCase.rule;
-          const slices = constraint.type === "must-be-acyclic" || constraint.type === "must-be-independent" ? constraint.slices : undefined;
+          const slices =
+            constraint.type === "must-be-acyclic" ||
+            constraint.type === "must-be-independent" ||
+            constraint.type === "must-only-be-entered-through"
+              ? constraint.slices
+              : undefined;
           const nodes = testCase.layers !== undefined ? { layers: testCase.layers } : slices !== undefined ? { slices } : undefined;
           const drawn = diagram(testCase.rule, facts, nodes, testCase.diagram);
           if (drawn.ok) {

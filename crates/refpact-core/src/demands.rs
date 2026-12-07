@@ -64,6 +64,15 @@ pub(crate) fn have_modifier<'c>(
     })
 }
 
+/// Each declaration must have one of the visibilities.
+pub(crate) fn have_visibility<'c>(
+    visibilities: &'c [String],
+    setup: &mut Setup,
+) -> Box<dyn ItemChecker + 'c> {
+    setup.visibilities_with_role(visibilities, Role::RequiredVisibility);
+    of_items(move |declaration| visibilities.contains(&declaration.visibility))
+}
+
 /// Each declaration must have the relation to one of the paths.
 pub(crate) fn have<'c>(
     relation: &'c str,

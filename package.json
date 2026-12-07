@@ -5,7 +5,7 @@
   "scripts": {
     "build": "pnpm --filter @aoelite/refpact-ts build",
     "typecheck": "pnpm --filter @aoelite/refpact-ts typecheck",
-    "test": "pnpm --filter @aoelite/refpact-ts build && pnpm --filter @aoelite/refpact-ts test && pnpm --filter fixture-app test && pnpm --filter fixture-app test:node",
-    "api-docs": "cargo doc --package refpact --package refpact-core --no-deps && pnpm --filter refpact-api-docs build"
+    "test": "pnpm --filter @aoelite/refpact-ts build && pnpm --filter @aoelite/refpact-ts exec vitest run && pnpm --filter fixture-app test && pnpm --filter fixture-app test:node",
+    "api-docs": "node -e \"const { spawn } = require('node:child_process'); const run = (cmd, args) => new Promise((resolve) => spawn(cmd, args, { stdio: 'inherit', shell: process.platform === 'win32' }).on('exit', (code) => resolve(code ?? 1))); Promise.all([run('cargo', ['doc', '--package', 'refpact', '--package', 'refpact-core', '--no-deps']), run('pnpm', ['--filter', 'refpact-api-docs', 'build'])]).then((codes) => process.exit(codes.find((c) => c !== 0) ?? 0));\""
   }
 }

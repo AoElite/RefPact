@@ -47,8 +47,8 @@ use crate::core::{Constraint, DiagramNodes, Include, Subjects, Targets};
 use crate::filters::{filter_methods, Filter, Filtered};
 
 pub use crate::core::{
-    Check, Checker, Detail, DiagramFormat, End, ErrorCode, ItemCheck, ItemChecker, ItemScope, Role,
-    RuleError, Scope, Seen, Setup, StaleEntry, Step, Violation,
+    Check, Checker, Detail, DiagramFormat, End, ErrorCode, IncomingEdge, ItemCheck, ItemChecker,
+    ItemScope, Role, RuleError, Scope, Seen, Setup, StaleEntry, Step, Violation,
 };
 pub use crate::rust::{
     cfg_tag, Crate, LoadError, Member, Options, Workspace, WorkspaceOptions,
@@ -398,6 +398,31 @@ impl Scoped {
         self.rule(Constraint::MustBeIndependent(slices.split()))
     }
 
+    /// Code outside a slice may only refer to units of that slice through one of its entry
+    /// modules, such as its root module or a public `api` submodule. Modules inside the same
+    /// slice may refer to each other freely, and references that enter a slice through one of
+    /// its entry modules (for example through a `pub use` re-export) are allowed.
+    ///
+    /// ```no_run
+    /// use refpact::{any_of, rule, Crate};
+    ///
+    /// let app = Crate::load(env!("CARGO_MANIFEST_DIR")).unwrap();
+    ///
+    /// rule("features are entered through their root module only")
+    ///     .modules(any_of(["crate::features::**"]))
+    ///     .must_only_be_entered_through(
+    ///         any_of(["crate::features::*"]),
+    ///         any_of(["crate::features::*"]),
+    ///     )
+    ///     .check(&app);
+    /// ```
+    pub fn must_only_be_entered_through(self, slices: AnyOf, entries: AnyOf) -> Rule {
+        self.rule(Constraint::MustOnlyBeEnteredThrough {
+            slices: slices.split(),
+            entries: entries.split(),
+        })
+    }
+
     /// Each module must be used: code outside the module and outside the modules below it
     /// must refer to it, or to a module below it. A `mod` declaration is not a use.
     ///
@@ -538,6 +563,11 @@ impl Filtered for Rule {
 filter_methods!(Rule);
 
 impl Rule {
+    /// The name of the rule.
+    pub fn name(&self) -> &str {
+        &self.rule.name
+    }
+
     /// Whether the violations of the rule fail the check.
     fn is_warning(&self) -> bool {
         self.rule.severity == crate::core::Severity::Warning
@@ -593,9 +623,9 @@ impl Rule {
     /// ```
     pub fn diagram(&self, krate: &Crate, format: DiagramFormat) -> Result<String, Failure> {
         let nodes = match &self.rule.constraint {
-            Constraint::MustBeAcyclic(Some(slices)) | Constraint::MustBeIndependent(slices) => {
-                DiagramNodes::Slices(slices)
-            }
+            Constraint::MustBeAcyclic(Some(slices))
+            | Constraint::MustBeIndependent(slices)
+            | Constraint::MustOnlyBeEnteredThrough { slices, .. } => DiagramNodes::Slices(slices),
             _ => DiagramNodes::Subjects,
         };
         self.draw(krate, nodes, format)

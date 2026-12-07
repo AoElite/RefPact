@@ -41,7 +41,7 @@ impl<'a> Value<'a> {
             Value::Bool(value) => text.push_str(if *value { "true" } else { "false" }),
             Value::Number(value) => {
                 if value.fract() == 0.0 && value.abs() < 1e15 {
-                    let _ = write!(text, "{}", *value as i64);
+                    write_i64(*value as i64, text);
                 } else {
                     let _ = write!(text, "{value}");
                 }
@@ -93,20 +93,68 @@ impl Value<'_> {
     }
 }
 
-fn write_string(value: &str, text: &mut String) {
-    text.push('"');
-    for character in value.chars() {
-        match character {
-            '"' => text.push_str("\\\""),
-            '\\' => text.push_str("\\\\"),
-            '\n' => text.push_str("\\n"),
-            '\r' => text.push_str("\\r"),
-            '\t' => text.push_str("\\t"),
-            control if (control as u32) < 0x20 => {
-                let _ = write!(text, "\\u{:04x}", control as u32);
-            }
-            other => text.push(other),
+pub(crate) fn write_usize(mut value: usize, text: &mut String) {
+    if value < 10 {
+        text.push((b'0' + value as u8) as char);
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut pos = buf.len();
+    while value > 0 {
+        pos -= 1;
+        buf[pos] = b'0' + (value % 10) as u8;
+        value /= 10;
+    }
+    // SAFETY: `buf[pos..]` contains only ASCII digits.
+    text.push_str(std::str::from_utf8(&buf[pos..]).expect("ASCII digits"));
+}
+
+pub(crate) fn write_u32(value: u32, text: &mut String) {
+    write_usize(value as usize, text);
+}
+
+fn write_i64(value: i64, text: &mut String) {
+    if value < 0 {
+        text.push('-');
+        let magnitude = value.unsigned_abs();
+        let mut buf = [0u8; 20];
+        let mut pos = buf.len();
+        let mut rest = magnitude;
+        while rest > 0 {
+            pos -= 1;
+            buf[pos] = b'0' + (rest % 10) as u8;
+            rest /= 10;
         }
+        text.push_str(std::str::from_utf8(&buf[pos..]).expect("ASCII digits"));
+    } else {
+        write_usize(value as usize, text);
+    }
+}
+
+pub(crate) fn write_string(value: &str, text: &mut String) {
+    text.push('"');
+    let bytes = value.as_bytes();
+    let mut run = 0;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if byte == b'"' || byte == b'\\' || byte < 0x20 {
+            if run < index {
+                text.push_str(&value[run..index]);
+            }
+            match byte {
+                b'"' => text.push_str("\\\""),
+                b'\\' => text.push_str("\\\\"),
+                b'\n' => text.push_str("\\n"),
+                b'\r' => text.push_str("\\r"),
+                b'\t' => text.push_str("\\t"),
+                control => {
+                    let _ = write!(text, "\\u{:04x}", control);
+                }
+            }
+            run = index + 1;
+        }
+    }
+    if run < bytes.len() {
+        text.push_str(&value[run..]);
     }
     text.push('"');
 }
@@ -248,7 +296,42 @@ impl<'t> Reader<'t> {
     /// Reads a number that is whole and fits 32 bits.
     pub fn whole(&mut self) -> Result<u32, String> {
         match self.peek() {
-            Some(b'-' | b'0'..=b'9') => match self.number()? {
+            Some(first @ b'0'..=b'9') => {
+                let start = self.position;
+                let bytes = self.bytes;
+                let mut pos = start + 1;
+                let mut value = u64::from(first - b'0');
+                while pos < bytes.len() {
+                    let byte = bytes[pos];
+                    if byte.is_ascii_digit() {
+                        value = value * 10 + u64::from(byte - b'0');
+                        if value > u64::from(u32::MAX) {
+                            break;
+                        }
+                        pos += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let next = bytes.get(pos).copied();
+                if value <= u64::from(u32::MAX)
+                    && !matches!(next, Some(b'.' | b'e' | b'E' | b'0'..=b'9'))
+                {
+                    self.position = pos;
+                    return Ok(value as u32);
+                }
+                match self.number()? {
+                    Value::Number(number)
+                        if number.fract() == 0.0
+                            && number >= 0.0
+                            && number <= f64::from(u32::MAX) =>
+                    {
+                        Ok(number as u32)
+                    }
+                    _ => Err("expected a whole number".to_owned()),
+                }
+            }
+            Some(b'-') => match self.number()? {
                 Value::Number(number)
                     if number.fract() == 0.0 && number >= 0.0 && number <= f64::from(u32::MAX) =>
                 {
@@ -280,12 +363,20 @@ impl<'t> Reader<'t> {
         format!("invalid JSON at byte {}: {message}", self.position)
     }
 
+    #[inline]
     fn skip_space(&mut self) {
-        while let Some(b' ' | b'\t' | b'\n' | b'\r') = self.bytes.get(self.position) {
-            self.position += 1;
+        let bytes = self.bytes;
+        let mut pos = self.position;
+        if pos < bytes.len() && bytes[pos] > b' ' {
+            return;
         }
+        while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t' | b'\n' | b'\r') {
+            pos += 1;
+        }
+        self.position = pos;
     }
 
+    #[inline]
     fn peek(&mut self) -> Option<u8> {
         self.skip_space();
         self.bytes.get(self.position).copied()
@@ -347,19 +438,23 @@ impl<'t> Reader<'t> {
         let start = self.position;
         // Most strings have no escape: they borrow the text. A run of plain bytes ends only
         // at an ASCII byte, so each run is a slice of the text at character boundaries.
+        let bytes = self.bytes;
         let mut owned: Option<String> = None;
         let mut run = start;
         loop {
-            while let Some(&byte) = self.bytes.get(self.position) {
+            let mut pos = self.position;
+            while pos < bytes.len() {
+                let byte = bytes[pos];
                 if byte == b'"' || byte == b'\\' || byte < 0x20 {
                     break;
                 }
-                self.position += 1;
+                pos += 1;
             }
-            let plain = &self.text[run..self.position];
-            match self.bytes.get(self.position) {
+            self.position = pos;
+            let plain = &self.text[run..pos];
+            match bytes.get(pos) {
                 Some(b'"') => {
-                    self.position += 1;
+                    self.position = pos + 1;
                     return Ok(match owned {
                         None => Cow::Borrowed(plain),
                         Some(mut text) => {
@@ -371,8 +466,8 @@ impl<'t> Reader<'t> {
                 Some(b'\\') => {
                     let text = owned.get_or_insert_with(String::new);
                     text.push_str(plain);
-                    self.position += 1;
-                    let escape = self.bytes.get(self.position).copied();
+                    self.position = pos + 1;
+                    let escape = bytes.get(self.position).copied();
                     self.position += 1;
                     let character = match escape {
                         Some(b'"') => '"',

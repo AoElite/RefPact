@@ -99,14 +99,15 @@ pub(crate) fn add(
         }
     }
     // What the code of the fact set defines at a place: the path, and further paths.
-    let mut defined: HashMap<Place, (&Path, &[Path])> = HashMap::new();
+    let mut defined: HashMap<(&str, u32, u32), (&Path, &[Path])> =
+        HashMap::with_capacity(pending.impl_fns.len() + facts.declarations.len());
     for function in &pending.impl_fns {
-        let place = (function.file.clone(), function.line, function.column);
+        let place = (function.file.as_str(), function.line, function.column);
         defined.insert(place, (&function.path, &function.traits));
     }
     for declaration in &facts.declarations {
         let place = (
-            declaration.file.clone(),
+            declaration.file.as_str(),
             declaration.line,
             declaration.column,
         );
@@ -117,16 +118,17 @@ pub(crate) fn add(
     // as an item that a macro makes from its arguments, are known paths. They are not
     // declarations: the index does not say their kind or their visibility.
     let known: HashSet<&Path> = facts.items.iter().collect();
-    let mut generated: Vec<Path> = Vec::new();
+    let mut generated_set: HashSet<Path> = HashSet::new();
     for (symbol, place) in index.definitions() {
-        if defined.contains_key(place) || !packages.contains_key(symbol.package) {
+        if defined.contains_key(&place) || !packages.contains_key(symbol.package) {
             continue;
         }
         let path = written(&symbol, packages);
-        if !known.contains(&path) && !generated.contains(&path) {
-            generated.push(path);
+        if !known.contains(&path) {
+            generated_set.insert(path);
         }
     }
+    let mut generated: Vec<Path> = generated_set.into_iter().collect();
     drop(known);
 
     let mut resolved: Vec<(usize, Fact)> = Vec::new();
@@ -134,8 +136,7 @@ pub(crate) fn add(
         let What::Reference(reference) = &mut fact.what else {
             continue;
         };
-        let place = (fact.file.clone(), fact.line, fact.column);
-        let Some((symbol, definition)) = index.at(&place) else {
+        let Some((symbol, definition)) = index.at(&fact.file, fact.line, fact.column) else {
             continue;
         };
         // A call names a function, and a field access a field. A path, such as
@@ -148,7 +149,7 @@ pub(crate) fn add(
         if !fits {
             continue;
         }
-        match definition.and_then(|place| defined.get(place)) {
+        match definition.and_then(|place| defined.get(&place)) {
             Some((path, more)) => {
                 reference.target = (*path).clone();
                 reference.aliases = more.to_vec();
@@ -220,34 +221,43 @@ fn definitions(
     index: &Index,
     packages: &HashMap<String, String>,
 ) -> Vec<bool> {
-    let ends: HashMap<&Place, (u32, u32)> = ends.iter().map(|(place, end)| (place, *end)).collect();
+    let ends: HashMap<(&str, u32, u32), (u32, u32)> = ends
+        .iter()
+        .map(|((file, line, column), end)| ((file.as_str(), *line, *column), *end))
+        .collect();
     let mut wrong = vec![false; facts.len()];
     let mut start = 0;
     while start < facts.len() {
         // The facts of one path are next to each other and have one place.
-        let first = &facts[start];
-        let place = (first.file.clone(), first.line, first.column);
+        let (file, line, column) = (
+            facts[start].file.as_str(),
+            facts[start].line,
+            facts[start].column,
+        );
         let mut end = start + 1;
         while end < facts.len()
-            && (facts[end].line, facts[end].column) == (place.1, place.2)
-            && facts[end].file == place.0
+            && (facts[end].line, facts[end].column) == (line, column)
+            && facts[end].file == file
         {
             end += 1;
         }
-        let last = match ends.get(&place) {
-            Some((line, column)) => (place.0, *line, *column),
-            None => place,
-        };
-        let found = index.named_at(&last).map(|named| Found {
-            inside: packages.contains_key(named.package),
-            is_macro: named.is_macro,
-            path: path_of(&named, packages),
-        });
+        let (last_line, last_column) = ends
+            .get(&(file, line, column))
+            .copied()
+            .unwrap_or((line, column));
+        let file_id = index.file_id(file);
+        let found = file_id
+            .and_then(|id| index.named_at_id(id, last_line, last_column))
+            .map(|named| Found {
+                inside: packages.contains_key(named.package),
+                is_macro: named.is_macro,
+                path: path_of(&named, packages),
+            });
         refine(
             &mut facts[start..end],
             &mut wrong[start..end],
             found,
-            || index.is_local(&last),
+            || file_id.is_some_and(|id| index.is_local_id(id, last_line, last_column)),
         );
         start = end;
     }

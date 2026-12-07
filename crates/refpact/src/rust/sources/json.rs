@@ -117,44 +117,63 @@ impl Json {
     }
 
     fn string(rest: &mut &str) -> Option<String> {
+        let body = rest.strip_prefix('"')?;
+        let bytes = body.as_bytes();
+        let mut at = 0;
+        let mut start = 0;
         let mut text = String::new();
-        let mut characters = rest.strip_prefix('"')?.char_indices();
-        let body = &rest[1..];
-        while let Some((at, character)) = characters.next() {
-            match character {
-                '"' => {
+        while at < bytes.len() {
+            match bytes[at] {
+                b'"' => {
+                    let result = if text.is_empty() {
+                        body[..at].to_owned()
+                    } else {
+                        text.push_str(&body[start..at]);
+                        text
+                    };
                     *rest = &body[at + 1..];
-                    return Some(text);
+                    return Some(result);
                 }
-                '\\' => match characters.next()?.1 {
-                    'n' => text.push('\n'),
-                    't' => text.push('\t'),
-                    'r' => text.push('\r'),
-                    'b' => text.push('\u{8}'),
-                    'f' => text.push('\u{c}'),
-                    'u' => {
-                        let unit = |characters: &mut std::str::CharIndices<'_>| {
-                            let digits: String = (0..4)
-                                .filter_map(|_| characters.next())
-                                .map(|(_, digit)| digit)
-                                .collect();
-                            u32::from_str_radix(&digits, 16).ok()
-                        };
-                        let first = unit(&mut characters)?;
-                        // Two escapes can be the two halves of one character.
-                        let code = if (0xd800..0xdc00).contains(&first) {
-                            characters.next().filter(|(_, c)| *c == '\\')?;
-                            characters.next().filter(|(_, c)| *c == 'u')?;
-                            let second = unit(&mut characters)?.checked_sub(0xdc00)?;
-                            0x10000 + ((first - 0xd800) << 10) + second
-                        } else {
-                            first
-                        };
-                        text.push(char::from_u32(code)?);
+                b'\\' => {
+                    text.push_str(&body[start..at]);
+                    let escape = *bytes.get(at + 1)?;
+                    at += 2;
+                    match escape {
+                        b'n' => text.push('\n'),
+                        b't' => text.push('\t'),
+                        b'r' => text.push('\r'),
+                        b'b' => text.push('\u{8}'),
+                        b'f' => text.push('\u{c}'),
+                        b'u' => {
+                            let hex = |offset: usize| -> Option<u32> {
+                                u32::from_str_radix(body.get(offset..offset + 4)?, 16).ok()
+                            };
+                            let first = hex(at)?;
+                            at += 4;
+                            // Two escapes can be the two halves of one character.
+                            let code = if (0xd800..0xdc00).contains(&first) {
+                                if bytes.get(at..at + 2) != Some(b"\\u") {
+                                    return None;
+                                }
+                                at += 2;
+                                let second = hex(at)?.checked_sub(0xdc00)?;
+                                at += 4;
+                                0x10000 + ((first - 0xd800) << 10) + second
+                            } else {
+                                first
+                            };
+                            text.push(char::from_u32(code)?);
+                        }
+                        _ => {
+                            // `at - 1` is the first byte of the escaped character.
+                            let ch = body[at - 1..].chars().next()?;
+                            text.push(ch);
+                            at = (at - 1) + ch.len_utf8();
+                        }
                     }
-                    other => text.push(other),
-                },
-                other => text.push(other),
+                    start = at;
+                }
+                _ => at += 1,
             }
         }
         None

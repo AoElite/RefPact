@@ -76,12 +76,13 @@ What refpact adds:
 
 When the existing tool is the better choice:
 
-- Your project is on TypeScript 5 or older, which refpact does not read. Or your rules compare only
+- Your project is on TypeScript 4 or older, which refpact does not read. Or your rules compare only
   paths and package names, and you can install the TypeScript 6 alias or wait for
   TypeScript 7.1: use dependency-cruiser or eslint-plugin-boundaries.
   eslint-plugin-boundaries reports in the editor through ESLint. dependency-cruiser reads
   CoffeeScript and the markup of Vue and Svelte files, which refpact does not (refpact reads
-  the scripts of `.svelte`, `.vue` and `.astro` files with `components`), and has more output formats, such as
+  the scripts of `.svelte`, `.vue` and `.astro` files with `components`, and their `<style>`
+  imports with `styles: true`), and has more output formats, such as
   an HTML report. refpact draws what a rule or a set of layers sees as a Mermaid or DOT diagram (`diagram`),
   reads a JavaScript directory without a config file with default options, and finds
   imports that lead to no file with `mustNotContain("unresolved-import")`. A use of a global

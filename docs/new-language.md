@@ -72,8 +72,10 @@ is, how a path is written, and which kinds of reference exist. The core needs:
   Without it, a unit that has no reference and no declaration is reported without a file.
 - **The path format**, when reports should print paths in the language's own way:
   `attachedPrefixes` and `hiddenPrefixes` (SPEC section 3).
-- **Test code.** A tag on facts in test code, so that a rule can leave them out. The Rust
-  front end tags them `test`, and `except_in_test_code` ignores that tag.
+- **Tagged code.** Tags on facts and declarations, so that a rule can leave parts of the code
+  out. Both Rust and TypeScript tag test code as `test` (`except_in_test_code` /
+  `exceptInTestCode`); Rust also tags `cfg(..)` and `generated`, and TypeScript can tag
+  `use-client` and `use-server`.
 - **Items of facts**, for rules about what the code of an item uses: the path of the
   innermost declaration around each fact, as `item`. A front end that does not give it
   cannot have such rules: the core reports them as `no-subjects`.
@@ -96,18 +98,20 @@ words of the language where they differ: Rust code *uses* a module, and TypeScri
 | `must-not-contain` | `must_not_contain` | `mustNotContain` |
 | `must-be-acyclic` | `must_be_acyclic`, `must_be_acyclic_between` | `mustBeAcyclic`, `mustBeAcyclicBetween` |
 | `must-be-independent` | `must_be_independent_between` | `mustBeIndependentBetween` |
+| `must-only-be-entered-through` | `must_only_be_entered_through` | `mustOnlyBeEnteredThrough` |
 | `must-be-used` | `must_be_used` | `mustBeImported` |
 | `must-not-reach` | `must_not_reach` | `mustNotReach` |
 | `must-be-reachable-from` | `must_be_reachable_from` | `mustBeReachableFrom` |
 | `must-only-be-used-by` | `must_only_be_used_by` | `mustOnlyBeImportedBy` |
 | `must-not-exceed-lines` | `must_not_exceed_lines` | `mustNotExceedLines` |
 | `items` with `not-exceed-lines` | `items(..).must_not_exceed_lines` | `items(..).mustNotExceedLines` |
-| `items` | `items(..)` then a filter and a demand | `items(..)` then a filter and a demand |
-| `items` with `not-use`, `only-use` | `items(..).must_not_use`, `must_only_use` | — |
+| `items` | `items(..)` then filters and a demand | `items(..)` then filters and a demand |
+| `items` with `not-use`, `only-use` | `items(..).must_not_use`, `must_only_use` | `items(..).mustNotImport`, `mustOnlyImport` |
 | `reason` | `because` | `because` |
-| `kinds` | `only_kinds`, `ignoring_kinds` | `ignoringKinds`, `ignoringTypeImports` |
-| `ignoreTags` | `except_in_test_code` | — |
-| `candidates` | `ignoring_candidates` | — |
+| `severity` | `as_warning` | `asWarning` |
+| `kinds` | `only_kinds`, `ignoring_kinds` | `onlyKinds`, `ignoringKinds`, `ignoringTypeImports` |
+| `ignoreTags` | `except_in_test_code`, `except_under_cfg`, `ignoring_generated` | `exceptInTestCode`, `exceptInClientCode`, `exceptInServerCode` |
+| `candidates` | `ignoring_candidates` | `ignoringCandidates` |
 | `exemptions` | `ignoring_use` | `ignoringImport` |
 | `custom` | `must_satisfy`, `must_meet` | `mustSatisfy` |
 | `items` with `custom` | `items(..).must_satisfy`, `must_meet` | `items(..).mustSatisfy` |
