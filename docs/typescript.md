@@ -101,7 +101,7 @@ rule `the user interface does not import the database` is violated in 1 place(s)
 ```
 
 A rule is a value and `check` only throws, so any test runner works. These were run:
-**Vitest 5.1.0** and **the test runner of Node** (`node --test`, Node 26.11), both on Linux,
+**Vitest 5.1.2** and **the test runner of Node** (`node --test`, Node 26.11), both on Linux,
 both in [`fixtures/ts/app`](../fixtures/ts/app). Jest, Bun, Deno, Windows and macOS were not run.
 
 `loadProject` starts the compiler once (about 0.1 s for a small project) and reads everything

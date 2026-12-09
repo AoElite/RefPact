@@ -22,6 +22,8 @@ packages/api-docs              builds the TypeScript API reference with TypeDoc
 
 xtask                      the tasks of the repository: `cargo xtask bump`, `mutants`, `wasm`
 
+skills/refpact             the skill for coding agents that work in a project with refpact
+
 fixtures/rust/app          clean fixture, the five rules pass
 fixtures/rust/planted      one planted violation for each detection form
 fixtures/rust/workspace    three crates, for rules across crates

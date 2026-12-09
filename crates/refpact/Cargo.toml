@@ -10,7 +10,8 @@ keywords.workspace = true
 categories.workspace = true
 readme = "../../README.md"
 # The tests read fixtures and conformance cases outside the crate, so they stay out.
-include = ["src/**", "tests/readme_examples.md", "README.md", "LICENSE"]
+# docs/rust.md is a link to the guide: a coding agent reads it in the installed crate.
+include = ["src/**", "tests/readme_examples.md", "docs/rust.md", "README.md", "LICENSE"]
 publish.workspace = true
 autotests = false
 

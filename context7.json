@@ -1,0 +1,13 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "refpact",
+  "description": "Architecture tests for Rust and TypeScript: rules about what code may depend on, checked by the test runner of the project.",
+  "folders": ["docs"],
+  "excludeFiles": ["design.md", "development.md", "new-language.md"],
+  "rules": [
+    "When a refpact rule fails, change the code so that the rule holds. When the task cannot be done inside the rule, allow that one use with an exemption (ignoring_use, ignoringImport). Keep the patterns, the baseline and the severity of the rule.",
+    "Run the tests with REFPACT_BASELINE=update only to write the baseline of a new rule, or when the report says that the baseline accepts more than the code has.",
+    "A pattern that matches nothing is an error. Point the pattern at the new path and keep the rule.",
+    "A name in another crate or package is not checked for existence. See a new rule fail one time before you rely on it."
+  ]
+}

@@ -18,7 +18,8 @@
   },
   "files": [
     "dist",
-    "wasm"
+    "wasm",
+    "docs"
   ],
   "keywords": [
     "architecture",
@@ -46,10 +47,10 @@
     "typescript": ">=5.0.0 <7.2.0"
   },
   "devDependencies": {
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.11",
     "typescript": "7.0.2",
     "typescript-6": "npm:typescript@6.0.3",
     "typescript-71": "npm:typescript@7.1.0-beta",
-    "vitest": "5.1.0"
+    "vitest": "5.1.2"
   }
 }
