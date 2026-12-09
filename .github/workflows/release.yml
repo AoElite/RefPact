@@ -160,8 +160,10 @@ jobs:
         run: |
           pnpm build
           npm pkg delete private
-          # LICENSE is a link to the one at the root, and npm does not follow links.
+          # LICENSE and the guides are links to the ones at the root, and npm does not
+          # follow links.
           cp --remove-destination ../../LICENSE LICENSE
+          cp --remove-destination ../../docs/rust.md ../../docs/typescript.md docs/
           mkdir "$RUNNER_TEMP/package"
           npm pack --pack-destination "$RUNNER_TEMP/package"
       - uses: actions/upload-artifact@v7

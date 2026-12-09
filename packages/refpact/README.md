@@ -33,6 +33,8 @@ rule `the user interface does not import the database` is violated in 1 place(s)
   how to install the package, every rule, and the limits of the analysis.
 - [All that you can check](https://github.com/AoElite/RefPact#what-you-can-check), also in
   Rust.
+- [The skill for coding agents](https://github.com/AoElite/RefPact#coding-agents):
+  `npx skills add AoElite/RefPact`.
 
 ## License
 

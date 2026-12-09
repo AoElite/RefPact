@@ -25,6 +25,7 @@ rule("the domain does not use storage")
 - [What you can check](#what-you-can-check)
 - [Common rules](#common-rules)
 - [Documentation](#documentation)
+- [Coding agents](#coding-agents)
 - [License](#license)
 
 ## Rust quick start
@@ -323,6 +324,18 @@ TypeScript has the same function: `.checkWithBaseline(app, baseline("architectur
 > unstable. Read the limits in the
 > [Rust guide](docs/rust.md#limits-of-the-rust-analysis) and the
 > [TypeScript guide](docs/typescript.md#limits-of-the-typescript-analysis) before you rely on a rule.
+
+## Coding agents
+
+The repository has a short [skill](skills/refpact/SKILL.md) for coding agents. It tells an
+agent what to do when a rule fails: change the code, or allow one use with an exemption, and
+leave the patterns, the baseline and the severity of the rule as they are. It also tells how
+to read one section of the guide of the installed version, not the whole guide. Run this in
+your project:
+
+```sh
+npx skills add AoElite/RefPact
+```
 
 ## License
 

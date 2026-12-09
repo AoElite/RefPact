@@ -163,4 +163,11 @@ REFPACT_UPDATE_CASES=1 cargo test -p refpact --test conformance
 
 The TypeScript examples of the documents are not compiled.
 
-Run with Rust 1.99 stable, Node 26.11, pnpm 12.16, TypeScript 7.0.2, 6.0.3 and 7.1.0-beta, and Vitest 5.1.0, on Linux.
+Two documents are for coding agents: [`skills/refpact/SKILL.md`](../skills/refpact/SKILL.md)
+and [`context7.json`](../context7.json). They are written by hand, and the test
+`readme_examples` fails when one names a function, a line of a report or a file that the code
+and the guides do not have. The skill reads the guides in the installed crate and package.
+For that, `docs/` of the crate and of the package has links to the guides. Cargo follows the
+links, and the release job copies the guides into the npm package.
+
+Run with Rust 1.99 stable, Node 26.11, pnpm 12.16, TypeScript 7.0.2, 6.0.3 and 7.1.0-beta, and Vitest 5.1.2, on Linux.
