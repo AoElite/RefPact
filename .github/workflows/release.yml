@@ -61,7 +61,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
           # The tests of `resolve_calls` run rust-analyzer.
-          components: rust-analyzer
+          components: rust-analyzer, rust-src
       - uses: Swatinem/rust-cache@v2
 
       # Before anything is published: a release with the crates and without the package is
