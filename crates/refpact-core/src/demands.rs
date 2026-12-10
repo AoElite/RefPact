@@ -152,3 +152,35 @@ pub(crate) fn only_use<'c>(targets: &Targets, setup: &mut Setup) -> Box<dyn Item
             .collect()
     })
 }
+
+/// Only the units that a user pattern matches, and the unit that declares the item, may refer
+/// to the selected declarations.
+pub(crate) fn only_used_by<'c>(
+    users: &'c [RawPattern],
+    setup: &mut Setup,
+) -> Box<dyn ItemChecker + 'c> {
+    let users: Vec<Pattern> = setup.units(users, Role::User);
+    Box::new(move |items: &ItemScope<'_>| -> Vec<Violation> {
+        let is_user: Vec<bool> = items
+            .facts()
+            .units
+            .iter()
+            .map(|unit| users.iter().any(|user| user.matches(unit)))
+            .collect();
+        items
+            .references_to_items()
+            .filter(|(seen, _, _)| !is_user[seen.unit])
+            .map(|(seen, hit, _)| {
+                let reference = seen.reference;
+                let detail = Detail::Uses {
+                    item: None,
+                    target: hit.to_vec(),
+                    written: (hit != reference.target.as_slice()).then(|| reference.target.clone()),
+                    kind: reference.kind.clone(),
+                    certainty: reference.certainty,
+                };
+                items.violation_at(seen.fact, detail)
+            })
+            .collect()
+    })
+}

@@ -19,6 +19,8 @@ interface Settings {
   readonly mayOnlyImport: readonly (readonly [string, readonly string[]])[];
   /** For a layer, the only layers that may import it. */
   readonly mayOnlyBeImportedBy: readonly (readonly [string, readonly string[]])[];
+  /** For a layer, layers below it that it must not import. */
+  readonly mayNotImport: readonly (readonly [string, readonly string[]])[];
   /** The files that must each be in a layer. */
   readonly covered: AnyOf<string> | Files | undefined;
 }
@@ -91,6 +93,16 @@ export class Layers extends RuleSet {
    */
   mayOnlyBeImportedBy(layer: string, ...layers: string[]): Layers {
     return this.with({ mayOnlyBeImportedBy: [...this.settings.mayOnlyBeImportedBy, [layer, layers]] });
+  }
+
+  /**
+   * The layer must not import these layers. Each of them must be below it, and right below it
+   * when the layers are {@link Layers.strict | strict}. Use this for peer layers that sit at
+   * the same level, or to forbid one downward import without listing every layer that the
+   * layer may import.
+   */
+  mayNotImport(layer: string, ...layers: string[]): Layers {
+    return this.with({ mayNotImport: [...this.settings.mayNotImport, [layer, layers]] });
   }
 
   /**
@@ -268,6 +280,38 @@ export class Layers extends RuleSet {
       (layer, other) => `\`${layer}\` may only be imported by \`${other}\`, which the order of the layers forbids`,
       (layer, other) => [other, layer],
     );
+    const forbiddenPairs = new Set<string>();
+    for (const [layer, others] of this.settings.mayNotImport) {
+      const from = position(layer);
+      if (from === undefined) {
+        continue;
+      }
+      if (others.length === 0) {
+        problems.push(`\`${layer}\` names no layer that it may not import`);
+        continue;
+      }
+      for (const other of others) {
+        const to = position(other);
+        if (to === undefined) {
+          continue;
+        }
+        if (to === from) {
+          problems.push(`\`${layer}\` may not forbid itself`);
+        } else if (ordered(from, to)) {
+          const pair = `${from}:${to}`;
+          if (forbiddenPairs.has(pair)) {
+            problems.push(`\`${layer}\` names \`${other}\` twice in the layers it may not import`);
+          } else if (allowed[from]?.[to] !== true) {
+            problems.push(`\`${layer}\` may not import \`${other}\`, which another restriction already forbids`);
+          } else {
+            forbiddenPairs.add(pair);
+            (allowed[from] as boolean[])[to] = false;
+          }
+        } else {
+          problems.push(`\`${layer}\` may not import \`${other}\`, which the order of the layers already forbids`);
+        }
+      }
+    }
     return problems.length === 0 ? allowed : malformed(problems);
   }
 
@@ -290,6 +334,7 @@ export function layers(name: string): Layers {
     strict: false,
     mayOnlyImport: [],
     mayOnlyBeImportedBy: [],
+    mayNotImport: [],
     covered: undefined,
   });
 }

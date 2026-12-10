@@ -178,6 +178,7 @@ Rule {
                                     | have_visibility [visibility]
                                     | not_use { any_of [pattern], unverified [pattern] }
                                     | only_use { any_of [pattern], unverified [pattern] }
+                                    | only_used_by [pattern]
                                     | not_exceed_lines number
                                     | custom   a check of the user (section 4.15) }
   kinds         all | only [kind] | except [kind]      (default all)
@@ -459,6 +460,15 @@ The violation has the `unit`, `file`, `line`, `column` and `note` of the fact, a
 `uses` with the `item` of the fact. One fact gives at most one violation. The settings `kinds`
 and `candidates` apply, and so do the exemptions.
 
+**`only_used_by`.** The selected declarations are *protected*, and a *user* is a unit that at
+least one pattern of `only_used_by` matches exactly. A reference fact gives a violation when
+checks 2 to 4 of section 4.2 are true, the fact's unit is not a user, and at least one path of
+`[target, aliases...]` has a prefix that is the path of a selected declaration declared in a
+unit other than the fact's unit (taking the longest matching selected declaration for each path).
+The violation reports the first such path, with `written` as in section 4.2, and has `item: none`
+in its `uses` detail. One fact gives at most one violation. The settings `kinds`, `candidates`
+and exemptions apply, and `fact.item` is not required.
+
 ### 4.13 Exemptions
 
 An exemption lets some references pass that the rule would otherwise see. A reference fact is
@@ -707,6 +717,7 @@ Then the rule:
 | 11 | (`items`, `have_modifier`) the list is `[]` | `empty-list` | `required-modifier` | |
 | 11 | (`items`, `have_modifier`) a modifier is not in the fact set's `modifiers` | `unknown-modifier` | `required-modifier` | modifier |
 | 11 | (`items`, `not_use` or `only_use`) the checks 7 to 9 of the uses | | `target` or `unverified-target` | |
+| 11 | (`items`, `only_used_by`) the checks 7 and 8 of `must_only_be_used_by` | | `user` | |
 | 12 | (`items`, `not_use` or `only_use`) checks 1 to 11 gave no error, and no fact of the fact set has an `item` | `no-subjects` | | |
 | 12 | (`items`, `not_exceed_lines`) checks 1 to 11 gave no error, and no declaration of the fact set has an `end_line` | `no-subjects` | | |
 | 7 | (`must_not_exceed_lines`) checks 1 to 6 gave no error, and no selected unit has lines | `no-subjects` | | |
@@ -823,6 +834,7 @@ Each file in `cases/` is one object:
                        | { "have_visibility": [visibility, ...] }
                        | { "not_use": { "any_of": [...], "unverified": [...] } }
                        | { "only_use": { "any_of": [...], "unverified": [...] } }
+                       | { "only_used_by": [pattern, ...] }
                        | { "not_exceed_lines": number } }
                                                                (each filter key optional)
     "kinds": { "only": [...] } | { "except": [...] }
@@ -1006,12 +1018,15 @@ The answer has what the rule sees, by position in the fact set:
 - `subjects`: the selected units.
 - `units`: for each entry of `units` of the check, the units that one of its patterns matches
   exactly.
-- `references`: `{ fact, unit, owners, hits, inside }` for each reference that the rule sees,
+- `references`: `{ fact, unit, owners, hits, inside, toItem }` for each reference that the rule sees,
   of all units and in the order of the facts. `owners` has the owner of each path of
   `[target, aliases...]`, or `null` for none. `hits` has, for each entry of `targets` of the
   check, the place in that list of the first path that the entry matches within, or `null`;
   it is absent when no entry matches a path. `inside` is `true` when the rule is about items
-  and the reference is inside a selected declaration, and absent otherwise.
+  and the reference is inside a selected declaration, and absent otherwise. `toItem` is
+  `[path, declaration]` (the index in `[target, aliases...]` and the index in `declarations`)
+  when the rule is about items and the reference refers to a selected declaration outside its
+  declaring unit, and absent otherwise.
 - `markers`: the marker facts of step 2.
 - `declarations`: the declarations of step 2.
 - `items`: for a rule about items, the selected declarations. Absent for other rules.

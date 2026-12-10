@@ -294,6 +294,7 @@ layers("the layers of the shop")
 | `strict()` | A layer may use only the layer right below it. |
 | `may_only_use(layer, [layers])` | The layer may use only these layers. They must be below it. |
 | `may_only_be_used_by(layer, [layers])` | Only these layers may use the layer. They must be above it. |
+| `may_not_use(layer, [layers])` | The layer must not use these layers (e.g. peer layers or a skipped layer). They must be below it. |
 | `every_module_in_a_layer(SELECTION)` | Each selected module must be in a layer. A new module cannot stay out of the architecture unseen. |
 
 - A layer that these options restrict has a rule with another name: `the layers of the
@@ -382,8 +383,10 @@ rule("repositories are named so")
   nothing in the crate is an error, as in every rule.
 - The demands are `must_not_exist`, `must_reside_in(MODULES)`, `must_be_named([..])`,
   `must_implement`, `must_derive`, `must_have_attribute`, `must_have_modifier`,
-  `must_have_visibility` and `must_be_exported`. Modules
-  match exactly. `must_not_use` and `must_only_use` are about the code of the items, see
+  `must_have_visibility`, `must_be_exported` and `must_only_be_used_by(MODULES)`. Modules
+  match exactly. `must_only_be_used_by` restricts which modules (besides the declaring module)
+  may refer to the selected items or members below their paths. `must_not_use` and `must_only_use`
+  are about the code of the items, see
   [what the code of an item uses](#what-the-code-of-an-item-uses).
 - A selection that is empty passes: no repository yet breaks no rule about repositories.
 - A trait counts through a re-export: `impl Repo for X`, where `Repo` is a re-export of
@@ -854,7 +857,8 @@ it finds: `core::Constraint::MustNotUse(targets).prepare(setup)` gives its `Chec
 
 `items(..)` takes a check as well. The filters of the rule select the items, and the check
 gets them in an `ItemScope`: `items()` are the selected items, `item_references()` are the
-references inside them, and every method of `Scope` is there too.
+references inside them, `references_to_items()` are the references to them from other modules,
+and every method of `Scope` is there too.
 
 ```rust
 rule("a public function has at most five uses")

@@ -259,6 +259,14 @@ it("layer options", () => {
     ]);
     expect(failed(four().mayOnlyBeImportedBy("db", "tools", "domain").verify(shop))).toHaveLength(2);
   }
+
+  // `mayNotImport` forbids one downward import (such as peer layers or skipping a layer) and
+  // marks the edge red in the diagram.
+  {
+    const skipped = three().mayNotImport("ui", "domain");
+    expect(failed(skipped.verify(shop))[0]).toEqual(["three: ui imports only the layers it may import", uiImports]);
+    expect(skipped.diagram(shop)).toContain("linkStyle");
+  }
 });
 
 it("layers that cover the project, and malformed layers", () => {
@@ -310,6 +318,31 @@ it("layers that cover the project, and malformed layers", () => {
       "`domain` has two lists of the layers that may import it",
     );
     expect(malformed(shopLayers().layer("ui", "src/tools/**"))).toContain("two layers have the name `ui`");
+    expect(
+      malformed(
+        shopLayers()
+          .mayNotImport("ui")
+          .mayNotImport("ui", "ui", "domian", "domain", "domain")
+          .mayNotImport("db", "ui")
+          .mayNotImport("store", "domain"),
+      ),
+    ).toBe(
+      [
+        "rule `shop` cannot be checked:",
+        "  `ui` names no layer that it may not import",
+        "  `ui` may not forbid itself",
+        "  `domian` is not a layer",
+        "  `ui` names `domain` twice in the layers it may not import",
+        "  `db` may not import `ui`, which the order of the layers already forbids",
+        "  `store` is not a layer",
+      ].join("\n"),
+    );
+    expect(malformed(shopLayers().strict().mayNotImport("ui", "db"))).toContain(
+      "`ui` may not import `db`, which the order of the layers already forbids",
+    );
+    expect(malformed(shopLayers().mayOnlyImport("ui", "domain").mayNotImport("ui", "db"))).toContain(
+      "`ui` may not import `db`, which another restriction already forbids",
+    );
   }
 });
 

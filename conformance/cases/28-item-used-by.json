@@ -1,0 +1,66 @@
+{
+  "description": "`items` with `only_used_by`: only the users, and the unit that declares each selected item, may refer to the selected items.",
+  "separator": "::",
+  "facts": {
+    "units": ["crate", "crate::api", "crate::domain", "crate::facade", "crate::jobs", "crate::service", "crate::storage", "crate::util"],
+    "items": ["crate::domain::Repository", "crate::storage::PgRepo", "crate::storage::PgRepo::new", "crate::storage::Config", "crate::storage::TestRepo"],
+    "kinds": ["use", "expr", "type"],
+    "tags": ["test"],
+    "item_kinds": ["struct", "trait", "method"],
+    "member_kinds": ["method"],
+    "visibilities": ["pub"],
+    "relations": ["implements"],
+    "facts": [
+      {"unit": "crate::service", "file": "src/service.rs", "line": 1, "reference": {"target": "crate::storage::PgRepo", "kind": "use"}},
+      {"unit": "crate::storage", "file": "src/storage.rs", "line": 8, "reference": {"target": "crate::storage::PgRepo", "kind": "type"}},
+      {"unit": "crate::api", "file": "src/api.rs", "line": 1, "reference": {"target": "crate::storage::PgRepo", "kind": "use"}},
+      {"unit": "crate::api", "file": "src/api.rs", "line": 2, "reference": {"target": "crate::storage::Config", "kind": "use"}},
+      {"unit": "crate::jobs", "file": "src/jobs.rs", "line": 4, "reference": {"target": "crate::storage::PgRepo::new", "kind": "expr"}},
+      {"unit": "crate::facade", "file": "src/facade.rs", "line": 1, "reference": {"target": "crate::storage::PgRepo", "kind": "use"}},
+      {"unit": "crate::util", "file": "src/util.rs", "line": 1, "reference": {"target": "crate::facade::PgRepo", "aliases": ["crate::storage::PgRepo"], "kind": "use"}},
+      {"unit": "crate::jobs", "file": "src/jobs.rs", "line": 9, "tags": ["test"], "reference": {"target": "crate::storage::PgRepo", "kind": "type"}},
+      {"unit": "crate::util", "file": "src/util.rs", "line": 3, "reference": {"target": "crate::storage::PgRepo", "kind": "use", "certainty": "candidate"}},
+      {"unit": "crate::api", "file": "src/api.rs", "line": 5, "reference": {"target": "crate::storage::TestRepo", "kind": "use"}}
+    ],
+    "declarations": [
+      {"path": "crate::domain::Repository", "name": "Repository", "unit": "crate::domain", "file": "src/domain.rs", "line": 1, "kind": "trait", "visibility": "pub"},
+      {"path": "crate::storage::PgRepo", "name": "PgRepo", "unit": "crate::storage", "file": "src/storage.rs", "line": 1, "kind": "struct", "visibility": "pub", "relations": [{"relation": "implements", "target": "crate::domain::Repository"}]},
+      {"path": "crate::storage::PgRepo::new", "name": "new", "unit": "crate::storage", "file": "src/storage.rs", "line": 3, "kind": "method", "visibility": "pub"},
+      {"path": "crate::storage::Config", "name": "Config", "unit": "crate::storage", "file": "src/storage.rs", "line": 6, "kind": "struct", "visibility": "pub"},
+      {"path": "crate::storage::TestRepo", "name": "TestRepo", "unit": "crate::storage", "file": "src/storage.rs", "line": 10, "tags": ["test"], "kind": "struct", "visibility": "pub", "relations": [{"relation": "implements", "target": "crate::domain::Repository"}]}
+    ]
+  },
+  "cases": [
+    {"name": "only users and the declaring unit may refer to a selected item or its members", "rule": {"name": "r", "subjects": {"all": true}, "items": {"related": [{"relation": "implements", "any_of": ["crate::domain::Repository"]}], "must": {"only_used_by": ["crate::service"]}}}, "expect": {"violations": [
+      {"unit": "crate::api", "file": "src/api.rs", "line": 1, "detail": "uses", "target": "crate::storage::PgRepo", "written": null, "kind": "use"},
+      {"unit": "crate::jobs", "file": "src/jobs.rs", "line": 4, "detail": "uses", "target": "crate::storage::PgRepo::new", "kind": "expr"},
+      {"unit": "crate::facade", "file": "src/facade.rs", "line": 1, "target": "crate::storage::PgRepo"},
+      {"unit": "crate::util", "file": "src/util.rs", "line": 1, "target": "crate::storage::PgRepo", "written": "crate::facade::PgRepo"},
+      {"unit": "crate::jobs", "file": "src/jobs.rs", "line": 9, "target": "crate::storage::PgRepo", "kind": "type"},
+      {"unit": "crate::util", "file": "src/util.rs", "line": 3, "target": "crate::storage::PgRepo", "certainty": "candidate"},
+      {"unit": "crate::api", "file": "src/api.rs", "line": 5, "target": "crate::storage::TestRepo"}
+    ]}},
+    {"name": "a barrel that is a user does not make its own users users", "rule": {"name": "r", "subjects": {"all": true}, "items": {"named": ["PgRepo"], "must": {"only_used_by": ["crate::service", "crate::facade"]}}}, "expect": {"violations": [
+      {"unit": "crate::api", "line": 1, "target": "crate::storage::PgRepo"},
+      {"unit": "crate::jobs", "line": 4, "target": "crate::storage::PgRepo::new"},
+      {"unit": "crate::util", "line": 1, "target": "crate::storage::PgRepo", "written": "crate::facade::PgRepo"},
+      {"unit": "crate::jobs", "line": 9, "target": "crate::storage::PgRepo"},
+      {"unit": "crate::util", "line": 3, "target": "crate::storage::PgRepo", "certainty": "candidate"}
+    ]}},
+    {"name": "filters apply to both declarations and incoming references", "rule": {"name": "r", "subjects": {"all": true}, "items": {"related": [{"relation": "implements", "any_of": ["crate::domain::Repository"]}], "must": {"only_used_by": ["crate::service"]}}, "kinds": {"only": ["use"]}, "ignore_tags": ["test"], "candidates": "ignore"}, "expect": {"violations": [
+      {"unit": "crate::api", "line": 1, "target": "crate::storage::PgRepo"},
+      {"unit": "crate::facade", "line": 1, "target": "crate::storage::PgRepo"},
+      {"unit": "crate::util", "line": 1, "target": "crate::storage::PgRepo", "written": "crate::facade::PgRepo"}
+    ]}},
+    {"name": "an exemption lets an incoming reference pass", "rule": {"name": "r", "subjects": {"all": true}, "items": {"named": ["PgRepo"], "must": {"only_used_by": ["crate::service", "crate::facade", "crate::util"]}}, "ignore_tags": ["test"], "exemptions": [{"from": {"any_of": ["crate::api"]}, "to": ["crate::storage::PgRepo"]}]}, "expect": {"violations": [
+      {"unit": "crate::jobs", "line": 4, "target": "crate::storage::PgRepo::new"}
+    ]}},
+    {"name": "a member can be protected on its own", "rule": {"name": "r", "subjects": {"all": true}, "items": {"kinds": ["method"], "named": ["new"], "must": {"only_used_by": ["crate::service"]}}}, "expect": {"violations": [
+      {"unit": "crate::jobs", "line": 4, "target": "crate::storage::PgRepo::new"}
+    ]}},
+    {"name": "a baseline accepts a use", "rule": {"name": "r", "subjects": {"all": true}, "items": {"named": ["PgRepo"], "must": {"only_used_by": ["crate::service", "crate::facade", "crate::util"]}}, "ignore_tags": ["test"]}, "baseline": "r\tcrate::api\tuses use crate::storage::PgRepo\t1\nr\tcrate::jobs\tuses expr crate::storage::PgRepo::new\t1\n", "expect": {"violations": []}},
+    {"name": "no users is an error", "rule": {"name": "r", "subjects": {"all": true}, "items": {"named": ["PgRepo"], "must": {"only_used_by": []}}}, "expect": {"errors": [{"code": "empty-list", "role": "user"}]}},
+    {"name": "a user that matches no unit is an error", "rule": {"name": "r", "subjects": {"all": true}, "items": {"named": ["PgRepo"], "must": {"only_used_by": ["crate::service", "crate::nothing"]}}}, "expect": {"errors": [{"code": "pattern-matches-nothing", "role": "user", "value": "crate::nothing"}]}},
+    {"name": "an invalid user is an error", "rule": {"name": "r", "subjects": {"all": true}, "items": {"named": ["PgRepo"], "must": {"only_used_by": [["a**"]]}}}, "expect": {"errors": [{"code": "invalid-pattern", "role": "user", "value": "a**"}]}}
+  ]
+}

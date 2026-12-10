@@ -188,6 +188,8 @@ export interface SelectedReference {
   readonly hits?: readonly (number | null)[];
   /** For a rule about items: the reference is inside an item that the filters select. */
   readonly inside?: true;
+  /** For a rule about items: `[path, declaration]` when the reference refers to a selected item outside its declaring unit. */
+  readonly toItem?: readonly [number, number];
 }
 
 /** The reference at the end of a chain: the use of the forbidden target. */

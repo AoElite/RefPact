@@ -304,4 +304,44 @@ mod tests {
         assert!(Pattern::new(&split("a::b**", "::")).is_none());
         assert!(Pattern::new(&split("", "::")).is_none());
     }
+
+    #[test]
+    fn fast_paths_match_general_matcher() {
+        let pat_tokens = [
+            "a", "b", "foo", "bar", "*", "**", "a*", "*b", "a*b", "f*o*o", "gr*ße",
+        ];
+        let seg_tokens = [
+            "a", "b", "ab", "axb", "foo", "fooo", "bar", "grüße", "grüsse",
+        ];
+        let mut state: u64 = 0xA5A5_1234_5678_9ABC;
+        let mut next = |below: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % below
+        };
+        for _ in 0..200 {
+            let pat_len = 1 + next(4);
+            let raw: Vec<String> = (0..pat_len)
+                .map(|_| pat_tokens[next(pat_tokens.len())].to_owned())
+                .collect();
+            let compiled = Pattern::new(&raw).expect("valid pattern");
+            for _ in 0..10 {
+                let path_len = 1 + next(5);
+                let sample: Vec<String> = (0..path_len)
+                    .map(|_| seg_tokens[next(seg_tokens.len())].to_owned())
+                    .collect();
+                assert_eq!(
+                    compiled.matches(&sample),
+                    matches_from(&compiled.segments, &sample),
+                    "exact mismatch for {raw:?} vs {sample:?}"
+                );
+                assert_eq!(
+                    compiled.matches_within(&sample),
+                    matches_prefix(&compiled.segments, &sample, false),
+                    "within mismatch for {raw:?} vs {sample:?}"
+                );
+            }
+        }
+    }
 }

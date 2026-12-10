@@ -375,6 +375,12 @@ export type Demand =
       readonly targets: Targets;
     }
   | {
+      /** Only the users, and the unit that declares the item, may refer to the item (SPEC 4.12). */
+      readonly type: "only-used-by";
+      /** The units that may refer to the selected items, which match units exactly. An empty list is an error. */
+      readonly users: readonly RawPattern[];
+    }
+  | {
       /** The item must have at most a number of lines (SPEC 4.16). */
       readonly type: "not-exceed-lines";
       /** The number of lines that an item may have. */

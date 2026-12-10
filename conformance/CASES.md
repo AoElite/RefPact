@@ -5194,3 +5194,165 @@ Result:
 rule `r` cannot be checked:
   required visibility `internal` is not known to this front end
 ```
+
+## 28-item-used-by.json
+
+`items` with `only_used_by`: only the users, and the unit that declares each selected item, may refer to the selected items.
+
+Paths are printed with the separator `::`.
+
+| # | unit | place | fact | tags |
+|---|---|---|---|---|
+| 1 | `crate::service` | `src/service.rs:1:1` | use `crate::storage::PgRepo` |  |
+| 2 | `crate::storage` | `src/storage.rs:8:1` | type `crate::storage::PgRepo` |  |
+| 3 | `crate::api` | `src/api.rs:1:1` | use `crate::storage::PgRepo` |  |
+| 4 | `crate::api` | `src/api.rs:2:1` | use `crate::storage::Config` |  |
+| 5 | `crate::jobs` | `src/jobs.rs:4:1` | expr `crate::storage::PgRepo::new` |  |
+| 6 | `crate::facade` | `src/facade.rs:1:1` | use `crate::storage::PgRepo` |  |
+| 7 | `crate::util` | `src/util.rs:1:1` | use `crate::facade::PgRepo`, also `crate::storage::PgRepo` |  |
+| 8 | `crate::jobs` | `src/jobs.rs:9:1` | type `crate::storage::PgRepo` | `test` |
+| 9 | `crate::util` | `src/util.rs:3:1` | use `crate::storage::PgRepo` (candidate) |  |
+| 10 | `crate::api` | `src/api.rs:5:1` | use `crate::storage::TestRepo` |  |
+
+| # | item | unit | place | end line | kind | visibility | relations | modifiers | tags |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | `crate::domain::Repository` | `crate::domain` | `src/domain.rs:1:1` |  | `trait` | `pub` |  |  |  |
+| 2 | `crate::storage::PgRepo` | `crate::storage` | `src/storage.rs:1:1` |  | `struct` | `pub` | implements `crate::domain::Repository` |  |  |
+| 3 | `crate::storage::PgRepo::new` | `crate::storage` | `src/storage.rs:3:1` |  | `method` | `pub` |  |  |  |
+| 4 | `crate::storage::Config` | `crate::storage` | `src/storage.rs:6:1` |  | `struct` | `pub` |  |  |  |
+| 5 | `crate::storage::TestRepo` | `crate::storage` | `src/storage.rs:10:1` |  | `struct` | `pub` | implements `crate::domain::Repository` |  | `test` |
+
+### only users and the declaring unit may refer to a selected item or its members
+
+```json
+{"items":{"must":{"only_used_by":["crate::service"]},"related":[{"any_of":["crate::domain::Repository"],"relation":"implements"}]},"name":"r","subjects":{"all":true}}
+```
+
+Result:
+
+```text
+rule `r` is violated in 7 place(s):
+  src/api.rs:1:1: [r] crate::api uses crate::storage::PgRepo (use)
+  src/jobs.rs:4:1: [r] crate::jobs uses crate::storage::PgRepo::new (expr)
+  src/facade.rs:1:1: [r] crate::facade uses crate::storage::PgRepo (use)
+  src/util.rs:1:1: [r] crate::util uses crate::storage::PgRepo (use, written as crate::facade::PgRepo)
+  src/jobs.rs:9:1: [r] crate::jobs uses crate::storage::PgRepo (type)
+  src/util.rs:3:1: [r] crate::util uses crate::storage::PgRepo (use, candidate)
+  src/api.rs:5:1: [r] crate::api uses crate::storage::TestRepo (use)
+```
+
+### a barrel that is a user does not make its own users users
+
+```json
+{"items":{"must":{"only_used_by":["crate::service","crate::facade"]},"named":["PgRepo"]},"name":"r","subjects":{"all":true}}
+```
+
+Result:
+
+```text
+rule `r` is violated in 5 place(s):
+  src/api.rs:1:1: [r] crate::api uses crate::storage::PgRepo (use)
+  src/jobs.rs:4:1: [r] crate::jobs uses crate::storage::PgRepo::new (expr)
+  src/util.rs:1:1: [r] crate::util uses crate::storage::PgRepo (use, written as crate::facade::PgRepo)
+  src/jobs.rs:9:1: [r] crate::jobs uses crate::storage::PgRepo (type)
+  src/util.rs:3:1: [r] crate::util uses crate::storage::PgRepo (use, candidate)
+```
+
+### filters apply to both declarations and incoming references
+
+```json
+{"candidates":"ignore","ignore_tags":["test"],"items":{"must":{"only_used_by":["crate::service"]},"related":[{"any_of":["crate::domain::Repository"],"relation":"implements"}]},"kinds":{"only":["use"]},"name":"r","subjects":{"all":true}}
+```
+
+Result:
+
+```text
+rule `r` is violated in 3 place(s):
+  src/api.rs:1:1: [r] crate::api uses crate::storage::PgRepo (use)
+  src/facade.rs:1:1: [r] crate::facade uses crate::storage::PgRepo (use)
+  src/util.rs:1:1: [r] crate::util uses crate::storage::PgRepo (use, written as crate::facade::PgRepo)
+```
+
+### an exemption lets an incoming reference pass
+
+```json
+{"exemptions":[{"from":{"any_of":["crate::api"]},"to":["crate::storage::PgRepo"]}],"ignore_tags":["test"],"items":{"must":{"only_used_by":["crate::service","crate::facade","crate::util"]},"named":["PgRepo"]},"name":"r","subjects":{"all":true}}
+```
+
+Result:
+
+```text
+rule `r` is violated in 1 place(s):
+  src/jobs.rs:4:1: [r] crate::jobs uses crate::storage::PgRepo::new (expr)
+```
+
+### a member can be protected on its own
+
+```json
+{"items":{"kinds":["method"],"must":{"only_used_by":["crate::service"]},"named":["new"]},"name":"r","subjects":{"all":true}}
+```
+
+Result:
+
+```text
+rule `r` is violated in 1 place(s):
+  src/jobs.rs:4:1: [r] crate::jobs uses crate::storage::PgRepo::new (expr)
+```
+
+### a baseline accepts a use
+
+```json
+{"ignore_tags":["test"],"items":{"must":{"only_used_by":["crate::service","crate::facade","crate::util"]},"named":["PgRepo"]},"name":"r","subjects":{"all":true}}
+```
+
+Baseline:
+
+```text
+r	crate::api	uses use crate::storage::PgRepo	1
+r	crate::jobs	uses expr crate::storage::PgRepo::new	1
+```
+
+Result:
+
+```text
+No violation.
+```
+
+### no users is an error
+
+```json
+{"items":{"must":{"only_used_by":[]},"named":["PgRepo"]},"name":"r","subjects":{"all":true}}
+```
+
+Result:
+
+```text
+rule `r` cannot be checked:
+  the user pattern list is empty
+```
+
+### a user that matches no unit is an error
+
+```json
+{"items":{"must":{"only_used_by":["crate::service","crate::nothing"]},"named":["PgRepo"]},"name":"r","subjects":{"all":true}}
+```
+
+Result:
+
+```text
+rule `r` cannot be checked:
+  user pattern `crate::nothing` matches nothing in the analysed code
+```
+
+### an invalid user is an error
+
+```json
+{"items":{"must":{"only_used_by":[["a**"]]},"named":["PgRepo"]},"name":"r","subjects":{"all":true}}
+```
+
+Result:
+
+```text
+rule `r` cannot be checked:
+  user pattern `a**` is not a valid pattern
+```

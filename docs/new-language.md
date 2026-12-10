@@ -106,7 +106,7 @@ words of the language where they differ: Rust code *uses* a module, and TypeScri
 | `must-not-exceed-lines` | `must_not_exceed_lines` | `mustNotExceedLines` |
 | `items` with `not-exceed-lines` | `items(..).must_not_exceed_lines` | `items(..).mustNotExceedLines` |
 | `items` | `items(..)` then filters and a demand | `items(..)` then filters and a demand |
-| `items` with `not-use`, `only-use` | `items(..).must_not_use`, `must_only_use` | `items(..).mustNotImport`, `mustOnlyImport` |
+| `items` with `not-use`, `only-use`, `only-used-by` | `items(..).must_not_use`, `must_only_use`, `must_only_be_used_by` | `items(..).mustNotImport`, `mustOnlyImport`, `mustOnlyBeImportedBy` |
 | `reason` | `because` | `because` |
 | `severity` | `as_warning` | `asWarning` |
 | `kinds` | `only_kinds`, `ignoring_kinds` | `onlyKinds`, `ignoringKinds`, `ignoringTypeImports` |

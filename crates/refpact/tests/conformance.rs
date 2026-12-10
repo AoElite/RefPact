@@ -24,7 +24,7 @@ use refpact::core::{
 use serde_json::{json, Value};
 
 /// The number of cases the directory holds. A harness that runs fewer cases must fail.
-const EXPECTED_CASES: usize = 317;
+const EXPECTED_CASES: usize = 326;
 
 /// The case files in the order of their names: the file name and the content.
 fn case_files() -> Vec<(String, Value)> {
@@ -292,6 +292,7 @@ fn wire_rule(rule: &Rule) -> Value {
                 }
                 Demand::NotUse(found) => json!({"type": "not-use", "targets": targets(found)}),
                 Demand::OnlyUse(found) => json!({"type": "only-use", "targets": targets(found)}),
+                Demand::OnlyUsedBy(users) => json!({"type": "only-used-by", "users": users}),
                 Demand::NotExceedLines(lines) => {
                     json!({"type": "not-exceed-lines", "lines": lines})
                 }
@@ -536,6 +537,8 @@ fn items(json: &Value, separator: &str) -> Items {
             Demand::NotUse(targets(&must["not_use"], separator))
         } else if !must["only_use"].is_null() {
             Demand::OnlyUse(targets(&must["only_use"], separator))
+        } else if !must["only_used_by"].is_null() {
+            Demand::OnlyUsedBy(paths(&must["only_used_by"], separator))
         } else if !must["have_modifier"].is_null() {
             Demand::HaveModifier(strings(&must["have_modifier"]))
         } else if !must["have_visibility"].is_null() {

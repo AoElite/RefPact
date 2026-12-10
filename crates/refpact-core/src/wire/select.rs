@@ -3,6 +3,7 @@
 //! the rule sees, so that the binding finds the violations itself.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use super::json;
 use crate::check::{Check, Checker, Scope, Setup};
@@ -233,8 +234,21 @@ fn text(scope: &Scope, lists: &Lists, items: Option<&ItemScope>) -> String {
         text.push(']');
     }
     text.push_str(r#"],"references":["#);
-    // The references inside the selected items are some of the references, in their order.
+    // The references inside and to the selected items are subsets of the references, in order.
     let mut inside = items.map(|items| items.item_references().peekable());
+    let mut to_items = items.map(|items| items.references_to_items().peekable());
+    let item_positions: HashMap<*const crate::Declaration, usize> = items
+        .map(|items| {
+            let mut all = facts.declarations.iter().enumerate();
+            items
+                .items()
+                .filter_map(|wanted| {
+                    all.find(|(_, declaration)| std::ptr::eq(*declaration, wanted))
+                        .map(|(position, _)| (wanted as *const crate::Declaration, position))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let mut hits: Vec<Option<usize>> = vec![None; lists.targets.len()];
     for (index, seen) in scope.references().enumerate() {
         if index > 0 {
@@ -280,6 +294,23 @@ fn text(scope: &Scope, lists: &Lists, items: Option<&ItemScope>) -> String {
                 .is_some()
             {
                 text.push_str(r#","inside":true"#);
+            }
+        }
+        if let Some(to_items) = &mut to_items {
+            if let Some((found, hit, declaration)) =
+                to_items.next_if(|(next, _, _)| next.position == seen.position)
+            {
+                let path = found
+                    .reference
+                    .paths()
+                    .position(|path| std::ptr::eq(path, hit))
+                    .expect("the hit of an incoming item reference is a path of its reference");
+                let position = item_positions[&(declaration as *const crate::Declaration)];
+                text.push_str(r#","toItem":["#);
+                json::write_usize(path, &mut text);
+                text.push(',');
+                json::write_usize(position, &mut text);
+                text.push(']');
             }
         }
         text.push('}');

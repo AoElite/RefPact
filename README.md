@@ -139,7 +139,7 @@ The report shows that refpact follows a name through a barrel file to the file t
 | The types that a function takes or returns, or that a field or a variable has | `items(..).returning`, `taking`, `of_type` | `items(..).returning`, `taking`, `ofType` |
 | Types that extend or implement a type, at any depth | `items(..).implementing`: a type has an `impl` for each trait | `items(..).assignableTo` |
 | Modifiers: `async`, `unsafe`, documented, and more | `items(..).with_modifier`, `must_have_modifier` | `items(..).withModifier`, `mustHaveModifier` |
-| What the code of an item may use | `items(..).must_not_use`, `must_only_use` | `items(..).mustNotImport`, `mustOnlyImport`, with `resolveUses` |
+| What the code of an item may use, and who may use an item | `items(..).must_not_use`, `must_only_use`, `must_only_be_used_by` | `items(..).mustNotImport`, `mustOnlyImport` (with `resolveUses`), `mustOnlyBeImportedBy` |
 | An onion (hexagonal) architecture | `onion_architecture` | `onionArchitecture` |
 | Say why a rule exists, in its report | `because` | `because` |
 | Report a rule without failing the check | `as_warning` | `asWarning` |

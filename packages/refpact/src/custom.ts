@@ -52,6 +52,16 @@ export interface IncomingImportEdge {
   readonly target: Path;
 }
 
+/** An import that refers to a selected item from outside the file that declares it. */
+export interface ItemImport {
+  /** The import. */
+  readonly seen: SeenImport;
+  /** The first path of `[target, ...aliases]` that refers to the item. */
+  readonly path: Path;
+  /** The selected declaration that it refers to. */
+  readonly item: Declaration;
+}
+
 interface NumberedEdge extends ImportEdge {
   /** The number of the file that the edge leads to. */
   readonly node: number;
@@ -235,6 +245,7 @@ export class ItemScope extends Scope {
    * otherwise.
    */
   readonly itemImports: readonly SeenImport[];
+  private incomingImports: readonly ItemImport[] | undefined;
 
   /** @internal */
   constructor(ruleName: string, facts: FactSet, selection: Selection, names: ListNames, core: CoreGraphs) {
@@ -242,6 +253,31 @@ export class ItemScope extends Scope {
     const declarations = facts.declarations ?? [];
     this.items = (selection.items ?? []).map((position) => declarations[position] as Declaration);
     this.itemImports = this.imports.filter((_, index) => selection.references[index]?.inside === true);
+  }
+
+  /**
+   * The imports that the rule sees that refer to a selected item (the item itself or a member
+   * below its path) from outside the file that declares it, in the order of the facts.
+   */
+  importsOfItems(): readonly ItemImport[] {
+    if (this.incomingImports !== undefined) {
+      return this.incomingImports;
+    }
+    const declarations = this.facts.declarations ?? [];
+    const found: ItemImport[] = [];
+    this.selection.references.forEach((selected, index) => {
+      if (selected.toItem !== undefined) {
+        const seen = this.imports[index] as SeenImport;
+        const [pathIndex, declIndex] = selected.toItem;
+        found.push({
+          seen,
+          path: seen.paths[pathIndex] as Path,
+          item: declarations[declIndex] as Declaration,
+        });
+      }
+    });
+    this.incomingImports = found;
+    return found;
   }
 }
 
@@ -252,6 +288,8 @@ export class Graph {
   private readonly numbers: Map<string, number>;
   /** For each file, by its number: the edges, each with the number of the file that it leads to. */
   private readonly edges: NumberedEdge[][];
+  /** Reverse adjacency list, built lazily on the first call to {@link Graph.incomingOf}. */
+  private incoming: IncomingImportEdge[][] | undefined;
   /** Asks the core for the tangles, on the first use of them. */
   private readonly coreTangles: () => CoreTangles;
   private found: CoreTangles | undefined;
@@ -288,15 +326,17 @@ export class Graph {
     if (target === undefined) {
       return [];
     }
-    const found: IncomingImportEdge[] = [];
-    this.edges.forEach((edges, from) => {
-      for (const edge of edges) {
-        if (edge.node === target) {
-          found.push({ from: this.units[from] as Path, fact: edge.fact, target: edge.target });
+    if (this.incoming === undefined) {
+      const all: IncomingImportEdge[][] = this.units.map(() => []);
+      this.edges.forEach((edges, from) => {
+        const fromUnit = this.units[from] as Path;
+        for (const edge of edges) {
+          (all[edge.node] as IncomingImportEdge[]).push({ from: fromUnit, fact: edge.fact, target: edge.target });
         }
-      }
-    });
-    return found;
+      });
+      this.incoming = all;
+    }
+    return this.incoming[target] ?? [];
   }
 
   /**
