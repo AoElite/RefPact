@@ -341,6 +341,10 @@ impl Layers {
                             problems.push(format!(
                                 "`{layer}` names `{name}` twice in the layers it may not use"
                             ));
+                        } else if !allowed[from][to] {
+                            problems.push(format!(
+                                "`{layer}` may not use `{name}`, which another restriction already forbids"
+                            ));
                         } else {
                             forbidden_pairs.push((from, to));
                             allowed[from][to] = false;

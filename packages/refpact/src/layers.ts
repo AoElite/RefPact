@@ -301,6 +301,8 @@ export class Layers extends RuleSet {
           const pair = `${from}:${to}`;
           if (forbiddenPairs.has(pair)) {
             problems.push(`\`${layer}\` names \`${other}\` twice in the layers it may not import`);
+          } else if (allowed[from]?.[to] !== true) {
+            problems.push(`\`${layer}\` may not import \`${other}\`, which another restriction already forbids`);
           } else {
             forbiddenPairs.add(pair);
             (allowed[from] as boolean[])[to] = false;

@@ -435,6 +435,15 @@ fn layers_that_cover_the_crate_and_malformed_layers() {
             .contains("`api` may not use `storage`, which the order of the layers already forbids"),
         "{message}"
     );
+    let message = malformed(
+        shop()
+            .may_only_use("api", ["domain"])
+            .may_not_use("api", ["storage"]),
+    );
+    assert_eq!(
+        message,
+        "`api` may not use `storage`, which another restriction already forbids"
+    );
     let message = malformed(shop().layer("api", any_of(["crate::tools"])));
     assert_eq!(message, "two layers have the name `api`");
 }

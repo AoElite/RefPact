@@ -340,6 +340,9 @@ it("layers that cover the project, and malformed layers", () => {
     expect(malformed(shopLayers().strict().mayNotImport("ui", "db"))).toContain(
       "`ui` may not import `db`, which the order of the layers already forbids",
     );
+    expect(malformed(shopLayers().mayOnlyImport("ui", "domain").mayNotImport("ui", "db"))).toContain(
+      "`ui` may not import `db`, which another restriction already forbids",
+    );
   }
 });
 

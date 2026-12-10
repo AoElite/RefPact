@@ -159,7 +159,7 @@ impl<'a> Graph<'a> {
     }
 
     /// The incoming edges of a node: edges from other nodes that lead to `node`, in node order.
-    pub fn incoming(&self, node: usize) -> &[IncomingEdge<'a>] {
+    pub fn incoming(&self, node: usize) -> Vec<IncomingEdge<'a>> {
         let all = self.incoming.get_or_init(|| {
             let mut found: Vec<Vec<IncomingEdge<'a>>> = vec![Vec::new(); self.edges.len()];
             for (from, edges) in self.edges.iter().enumerate() {
@@ -173,7 +173,7 @@ impl<'a> Graph<'a> {
             }
             found
         });
-        &all[node]
+        all.get(node).cloned().unwrap_or_default()
     }
 
     /// The fact of the reference that makes an edge, by the node and the number of its edge.
@@ -605,6 +605,7 @@ mod tests {
                     assert_eq!(first, plain, "round {round}, incoming({node})");
                     assert_eq!(second, plain, "round {round}, cached incoming({node})");
                 }
+                assert!(graph.incoming(graph.len()).is_empty());
                 // 3. `Graph::tangles` (Tarjan SCC + BFS) matches naive reachability oracle.
                 let reaches = reaches_matrix(&graph.edges);
                 let mut seen = vec![false; graph.len()];
