@@ -312,9 +312,10 @@ it("negated item filters, visibility demands, and package-level exports", () => 
     "src/domain.ts": "export interface Repository {}\n",
     "src/storage.ts": [
       'import type { Repository } from "./domain";',
+      'import type { PgRepo as OwnRepo } from "./facade";',
       "export class PgRepo implements Repository {}",
       "export class Config {}",
-      "export function make(): PgRepo { return new PgRepo(); }",
+      "export function make(): OwnRepo { return new PgRepo(); }",
     ].join("\n"),
     "src/facade.ts": 'export { PgRepo } from "./storage";\n',
     "src/service.ts": 'import { PgRepo } from "./storage";\nexport const repo = new PgRepo();\n',
@@ -329,11 +330,12 @@ it("negated item filters, visibility demands, and package-level exports", () => 
     .items(all())
     .implementing(anyOf("src/domain.ts#Repository"))
     .mustSatisfy((scope) =>
-      scope
-        .importsOfItems()
-        .filter(({ seen }) => seen.file.join("/") === "src/api.ts")
-        .map(({ seen, item }) => scope.violationAt(seen.fact, `imports ${item.name}`)),
+      scope.importsOfItems().map(({ seen, item }) => scope.violationAt(seen.fact, `imports ${item.name}`)),
     )
     .evaluate(incoming);
-  expect(customIncoming.ok && customIncoming.violations.map((v) => `${v.file}:${v.line}`)).toEqual(["src/api.ts:1"]);
+  expect(customIncoming.ok && customIncoming.violations.map((v) => `${v.file}:${v.line}`)).toEqual([
+    "src/api.ts:1",
+    "src/facade.ts:1",
+    "src/service.ts:1",
+  ]);
 });

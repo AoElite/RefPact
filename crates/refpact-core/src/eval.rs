@@ -307,3 +307,196 @@ fn exempt_facts(
         .filter(|&number| !used[number])
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Certainty, Declaration, Fact, Reference, Targets};
+    use crate::rule::{Demand, Items};
+
+    #[test]
+    fn prepared_and_monotonicity_invariants() {
+        let mut state: u64 = 0x517C_C1B7_2722_0A95;
+        let mut next = |below: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % below
+        };
+
+        for round in 0..40 {
+            let count = 3 + next(6);
+            // Vary segment depths so both uniform-depth and variable-depth owner paths run.
+            let units: Vec<Path> = (0..count)
+                .map(|u| {
+                    if round % 2 == 0 || u % 2 == 0 {
+                        vec!["crate".to_owned(), format!("m{u}")]
+                    } else {
+                        vec!["crate".to_owned(), format!("m{u}"), "sub".to_owned()]
+                    }
+                })
+                .collect();
+            let declarations: Vec<Declaration> = units
+                .iter()
+                .enumerate()
+                .map(|(u, unit)| {
+                    let mut path = unit.clone();
+                    path.push(format!("Item{u}"));
+                    Declaration {
+                        path,
+                        name: format!("Item{u}"),
+                        unit: unit.clone(),
+                        file: format!("src/m{u}.rs"),
+                        line: 1,
+                        column: 1,
+                        end_line: Some(10),
+                        tags: Vec::new(),
+                        kind: "struct".to_owned(),
+                        visibility: "pub".to_owned(),
+                        relations: Vec::new(),
+                        modifiers: Vec::new(),
+                    }
+                })
+                .collect();
+            let items: Vec<Path> = declarations.iter().map(|d| d.path.clone()).collect();
+            let mut facts = Vec::new();
+            for line in 0..(count * 3) {
+                let from = next(count);
+                let to = next(count);
+                let alias_to = next(count);
+                let aliases = if next(3) == 0 && alias_to != to {
+                    vec![items[alias_to].clone()]
+                } else {
+                    Vec::new()
+                };
+                facts.push(Fact {
+                    unit: units[from].clone(),
+                    file: format!("src/m{from}.rs"),
+                    line: (line + 2) as u32,
+                    column: 1,
+                    tags: Vec::new(),
+                    note: None,
+                    item: Some(items[from].clone()),
+                    what: What::Reference(Reference {
+                        target: items[to].clone(),
+                        aliases,
+                        kind: "use".to_owned(),
+                        certainty: Certainty::Exact,
+                        properties: Vec::new(),
+                    }),
+                });
+            }
+            let fact_set = FactSet {
+                separator: "::".to_owned(),
+                units: units.clone(),
+                items,
+                kinds: vec!["use".to_owned()],
+                facts,
+                declarations,
+                item_kinds: vec!["struct".to_owned()],
+                visibilities: vec!["pub".to_owned()],
+                ..FactSet::default()
+            };
+            let prepared = Prepared::new(fact_set.clone());
+            let all = Subjects {
+                include: Include::All,
+                except: None,
+            };
+            let a = units[0].clone();
+            let b = units[1].clone();
+            let rules = [
+                Rule::new(
+                    "not-use-a",
+                    all.clone(),
+                    Constraint::MustNotUse(Targets {
+                        any_of: vec![a.clone()],
+                        unverified: Vec::new(),
+                    }),
+                ),
+                Rule::new(
+                    "not-use-ab",
+                    all.clone(),
+                    Constraint::MustNotUse(Targets {
+                        any_of: vec![a.clone(), b.clone()],
+                        unverified: Vec::new(),
+                    }),
+                ),
+                Rule::new(
+                    "only-use-a",
+                    all.clone(),
+                    Constraint::MustOnlyUse(Targets {
+                        any_of: vec![a.clone()],
+                        unverified: Vec::new(),
+                    }),
+                ),
+                Rule::new("acyclic", all.clone(), Constraint::MustBeAcyclic(None)),
+                Rule::new(
+                    "reach-a",
+                    all.clone(),
+                    Constraint::MustNotReach(Targets {
+                        any_of: vec![a.clone()],
+                        unverified: Vec::new(),
+                    }),
+                ),
+                Rule::new(
+                    "reach-ab",
+                    all.clone(),
+                    Constraint::MustNotReach(Targets {
+                        any_of: vec![a.clone(), b.clone()],
+                        unverified: Vec::new(),
+                    }),
+                ),
+                Rule::new(
+                    "used-by",
+                    Subjects {
+                        include: Include::AnyOf(vec![a.clone()]),
+                        except: None,
+                    },
+                    Constraint::MustOnlyBeUsedBy(vec![b.clone()]),
+                ),
+                Rule::new(
+                    "item-used-by",
+                    all,
+                    Constraint::Items(Items {
+                        named: Some(vec!["Item0".to_owned()]),
+                        except_named: None,
+                        kinds: None,
+                        visibilities: None,
+                        related: Vec::new(),
+                        without_related: Vec::new(),
+                        modifiers: None,
+                        without_modifiers: None,
+                        must: Demand::OnlyUsedBy(vec![b]),
+                    }),
+                ),
+            ];
+            for rule in &rules {
+                assert_eq!(
+                    prepared.evaluate(rule),
+                    evaluate(rule, &fact_set),
+                    "round {round} rule {}",
+                    rule.name
+                );
+            }
+            // Monotonicity: widening `any_of` never drops a violating fact or unit.
+            let not_a = prepared.evaluate(&rules[0]).unwrap();
+            let not_ab = prepared.evaluate(&rules[1]).unwrap();
+            for violation in &not_a {
+                assert!(
+                    not_ab.iter().any(|found| found.file == violation.file
+                        && found.line == violation.line
+                        && found.column == violation.column),
+                    "round {round}: adding a target hid a MustNotUse violation"
+                );
+            }
+            let reach_a = prepared.evaluate(&rules[4]).unwrap();
+            let reach_ab = prepared.evaluate(&rules[5]).unwrap();
+            for violation in &reach_a {
+                assert!(
+                    reach_ab.iter().any(|found| found.unit == violation.unit),
+                    "round {round}: adding a target hid a MustNotReach violation"
+                );
+            }
+        }
+    }
+}

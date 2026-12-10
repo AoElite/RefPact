@@ -462,3 +462,196 @@ fn shortest_cycle(
     }
     unreachable!("every node of a tangle is on a cycle")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::check::Custom;
+    use crate::eval::evaluate;
+    use crate::model::{Certainty, Fact, Reference};
+    use crate::rule::{Constraint, Include, Rule, Subjects};
+
+    /// Naive all-pairs reachability by BFS from each node.
+    fn reaches_matrix(edges: &[Vec<Edge<'_>>]) -> Vec<Vec<bool>> {
+        let count = edges.len();
+        let mut reaches = vec![vec![false; count]; count];
+        for (start, row) in reaches.iter_mut().enumerate() {
+            let mut queue = VecDeque::from([start]);
+            row[start] = true;
+            while let Some(node) = queue.pop_front() {
+                for edge in &edges[node] {
+                    if !row[edge.to] {
+                        row[edge.to] = true;
+                        queue.push_back(edge.to);
+                    }
+                }
+            }
+        }
+        reaches
+    }
+
+    /// Naive shortest cycle length through `start` over all edges.
+    fn plain_shortest_cycle_len(start: usize, edges: &[Vec<Edge<'_>>]) -> usize {
+        let mut dist = vec![usize::MAX; edges.len()];
+        let mut queue = VecDeque::new();
+        for edge in &edges[start] {
+            if edge.to == start {
+                return 1;
+            }
+            if dist[edge.to] == usize::MAX {
+                dist[edge.to] = 1;
+                queue.push_back(edge.to);
+            }
+        }
+        while let Some(node) = queue.pop_front() {
+            for edge in &edges[node] {
+                if edge.to == start {
+                    return dist[node] + 1;
+                }
+                if dist[edge.to] == usize::MAX {
+                    dist[edge.to] = dist[node] + 1;
+                    queue.push_back(edge.to);
+                }
+            }
+        }
+        unreachable!("node in a tangle has a cycle")
+    }
+
+    #[test]
+    fn tangles_incoming_and_edges_match_plain_oracles() {
+        let mut state: u64 = 0xD1B5_4A32_D192_ED03;
+        let mut next = |below: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % below
+        };
+
+        for round in 0..150 {
+            let count = 2 + next(10);
+            let units: Vec<Path> = (0..count).map(|u| vec![format!("u{u}")]).collect();
+            let mut facts = Vec::new();
+            // Include duplicate and interleaved facts (and high-revisit runs on round 0) to
+            // exercise both stamp deduplication and the hash-set fallback in `Scope::edges`.
+            let fact_count = if round == 0 {
+                400
+            } else {
+                count + next(count * 3)
+            };
+            let mut expected_edges: Vec<Vec<(usize, usize)>> = vec![Vec::new(); count];
+            for line in 0..fact_count {
+                let from = if round == 0 {
+                    line % count
+                } else {
+                    next(count)
+                };
+                let to = next(count);
+                let position = facts.len();
+                facts.push(Fact {
+                    unit: units[from].clone(),
+                    file: format!("u{from}.rs"),
+                    line: (line + 1) as u32,
+                    column: 1,
+                    tags: Vec::new(),
+                    note: None,
+                    item: None,
+                    what: What::Reference(Reference {
+                        target: units[to].clone(),
+                        aliases: Vec::new(),
+                        kind: "use".to_owned(),
+                        certainty: Certainty::Exact,
+                        properties: Vec::new(),
+                    }),
+                });
+                if from != to && !expected_edges[from].iter().any(|&(t, _)| t == to) {
+                    expected_edges[from].push((to, position));
+                }
+            }
+            let fact_set = FactSet {
+                separator: "::".to_owned(),
+                units,
+                kinds: vec!["use".to_owned()],
+                facts,
+                ..FactSet::default()
+            };
+            let check = Custom::new(move |scope: &crate::check::Scope<'_>| {
+                let graph = scope.unit_graph();
+                // 1. `Scope::edges` matches naive first-fact deduplication.
+                for (node, expected) in expected_edges.iter().enumerate() {
+                    let actual: Vec<(usize, usize)> =
+                        graph.edges(node).iter().map(|e| (e.to, e.fact)).collect();
+                    assert_eq!(&actual, expected, "round {round}, node {node}");
+                }
+                // 2. Cached `Graph::incoming` matches naive reverse scan on repeated calls.
+                for node in 0..graph.len() {
+                    let mut plain = Vec::new();
+                    for from in 0..graph.len() {
+                        for edge in graph.edges(from) {
+                            if edge.to == node {
+                                plain.push((from, edge.fact));
+                            }
+                        }
+                    }
+                    let first: Vec<(usize, usize)> = graph
+                        .incoming(node)
+                        .iter()
+                        .map(|e| (e.from, e.fact))
+                        .collect();
+                    let second: Vec<(usize, usize)> = graph
+                        .incoming(node)
+                        .iter()
+                        .map(|e| (e.from, e.fact))
+                        .collect();
+                    assert_eq!(first, plain, "round {round}, incoming({node})");
+                    assert_eq!(second, plain, "round {round}, cached incoming({node})");
+                }
+                // 3. `Graph::tangles` (Tarjan SCC + BFS) matches naive reachability oracle.
+                let reaches = reaches_matrix(&graph.edges);
+                let mut seen = vec![false; graph.len()];
+                let mut expected_members = Vec::new();
+                for start in 0..graph.len() {
+                    if seen[start] {
+                        continue;
+                    }
+                    let members: Vec<usize> = (0..graph.len())
+                        .filter(|&other| reaches[start][other] && reaches[other][start])
+                        .collect();
+                    for &member in &members {
+                        seen[member] = true;
+                    }
+                    if members.len() >= 2 {
+                        expected_members.push(members);
+                    }
+                }
+                let tangles = graph.tangles();
+                let actual_members: Vec<Vec<usize>> =
+                    tangles.iter().map(|t| t.members.clone()).collect();
+                assert_eq!(actual_members, expected_members, "round {round} tangles");
+                for tangle in &tangles {
+                    let start = tangle.members[0];
+                    assert_eq!(
+                        tangle.cycle.len(),
+                        plain_shortest_cycle_len(start, &graph.edges),
+                        "round {round} shortest cycle length for {start}"
+                    );
+                    let mut current = start;
+                    for &(from, edge_idx) in &tangle.cycle {
+                        assert_eq!(from, current);
+                        current = graph.edges(from)[edge_idx].to;
+                    }
+                    assert_eq!(current, start);
+                }
+                Vec::new()
+            });
+            let rule = Rule::new(
+                "oracle",
+                Subjects {
+                    include: Include::All,
+                    except: None,
+                },
+                Constraint::Custom(check),
+            );
+            assert_eq!(evaluate(&rule, &fact_set), Ok(Vec::new()));
+        }
+    }
+}

@@ -41,7 +41,7 @@ fn is_immutable_artifact(path: &Path) -> bool {
 /// What a copy of the workspace needs: the sources of the crates and what their tests read.
 /// The copies hold `xtask` because the workspace names it, but they do not build or test it
 /// (`--exclude xtask`): it has no detections.
-const ENTRIES: [&str; 8] = [
+const ENTRIES: [&str; 11] = [
     "Cargo.toml",
     "Cargo.lock",
     "README.md",
@@ -50,7 +50,13 @@ const ENTRIES: [&str; 8] = [
     "conformance",
     "docs",
     "fixtures",
+    "packages",
+    "skills",
+    "context7.json",
 ];
+
+/// Read-only entries that no Rust mutation modifies, symlinked into each copy in O(1).
+const READ_ONLY_ENTRIES: [&str; 4] = ["fixtures", "packages", "skills", "context7.json"];
 
 /// The longest that one test binary may run for one mutation.
 const LIMIT: Duration = Duration::from_secs(120);
@@ -305,10 +311,10 @@ impl Suite for Rust {
             .unwrap_or_else(|error| panic!("cannot make {}: {error}", copy.display()));
         for entry in ENTRIES {
             let source = self.root.join(entry);
-            if entry == "fixtures" {
-                // No Rust mutation modifies `fixtures/`, and symlinking lets canonical fixture
-                // paths match the repository's warm `target/refpact-index` SCIP caches.
-                symlink(&source, &copy.join(entry), true);
+            if READ_ONLY_ENTRIES.contains(&entry) {
+                // No Rust mutation modifies these entries; symlinking avoids copying them and
+                // keeps canonical fixture paths matching the warm `target/refpact-index` caches.
+                symlink(&source, &copy.join(entry), source.is_dir());
             } else if source.is_dir() {
                 copy_tree(
                     &source,
