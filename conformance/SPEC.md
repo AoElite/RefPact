@@ -1018,12 +1018,15 @@ The answer has what the rule sees, by position in the fact set:
 - `subjects`: the selected units.
 - `units`: for each entry of `units` of the check, the units that one of its patterns matches
   exactly.
-- `references`: `{ fact, unit, owners, hits, inside }` for each reference that the rule sees,
+- `references`: `{ fact, unit, owners, hits, inside, toItem }` for each reference that the rule sees,
   of all units and in the order of the facts. `owners` has the owner of each path of
   `[target, aliases...]`, or `null` for none. `hits` has, for each entry of `targets` of the
   check, the place in that list of the first path that the entry matches within, or `null`;
   it is absent when no entry matches a path. `inside` is `true` when the rule is about items
-  and the reference is inside a selected declaration, and absent otherwise.
+  and the reference is inside a selected declaration, and absent otherwise. `toItem` is
+  `[path, declaration]` (the index in `[target, aliases...]` and the index in `declarations`)
+  when the rule is about items and the reference refers to a selected declaration outside its
+  declaring unit, and absent otherwise.
 - `markers`: the marker facts of step 2.
 - `declarations`: the declarations of step 2.
 - `items`: for a rule about items, the selected declarations. Absent for other rules.

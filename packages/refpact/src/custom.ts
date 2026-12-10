@@ -263,34 +263,19 @@ export class ItemScope extends Scope {
     if (this.incomingImports !== undefined) {
       return this.incomingImports;
     }
-    const byPath = new Map<string, { readonly item: Declaration; readonly unit: string }>();
-    for (const item of this.items) {
-      const itemKey = key(item.path);
-      if (!byPath.has(itemKey)) {
-        byPath.set(itemKey, { item, unit: key(item.unit) });
-      }
-    }
-    if (byPath.size === 0) {
-      this.incomingImports = [];
-      return this.incomingImports;
-    }
+    const declarations = this.facts.declarations ?? [];
     const found: ItemImport[] = [];
-    for (const seen of this.imports) {
-      const seenUnit = key(seen.file);
-      for (const path of seen.paths) {
-        let matched: { readonly item: Declaration; readonly unit: string } | undefined;
-        for (let length = path.length; length >= 1; length--) {
-          matched = byPath.get(key(path.slice(0, length)));
-          if (matched !== undefined) {
-            break;
-          }
-        }
-        if (matched !== undefined && matched.unit !== seenUnit) {
-          found.push({ seen, path, item: matched.item });
-          break;
-        }
+    this.selection.references.forEach((selected, index) => {
+      if (selected.toItem !== undefined) {
+        const seen = this.imports[index] as SeenImport;
+        const [pathIndex, declIndex] = selected.toItem;
+        found.push({
+          seen,
+          path: seen.paths[pathIndex] as Path,
+          item: declarations[declIndex] as Declaration,
+        });
       }
-    }
+    });
     this.incomingImports = found;
     return found;
   }

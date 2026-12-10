@@ -980,6 +980,15 @@ mod tests {
             selected.to_text(),
             r#"{"ok":true,"subjects":[0],"units":[],"references":[{"fact":0,"unit":0,"owners":[1],"hits":[0]},{"fact":1,"unit":0,"owners":[1],"hits":[0],"inside":true},{"fact":2,"unit":0,"owners":[null]}],"markers":[],"declarations":[0,2],"items":[2]}"#
         );
+        // Selecting `b`'s item marks incoming references from `a` with `toItem: [path, decl]`.
+        let incoming = call(
+            &mut session,
+            &rule(r#"{"type": "custom"}"#).replace(r#"[["a"]]"#, r#"[["b"]]"#),
+        );
+        assert_eq!(
+            incoming.to_text(),
+            r#"{"ok":true,"subjects":[1],"units":[],"references":[{"fact":0,"unit":0,"owners":[1],"toItem":[0,3]},{"fact":1,"unit":0,"owners":[1],"toItem":[0,3]},{"fact":2,"unit":0,"owners":[null]}],"markers":[],"declarations":[3],"items":[3]}"#
+        );
         // The errors of the filters are those of a rule about items.
         let invalid = rule(r#"{"type": "custom"}"#).replace(r#"["fn"]"#, r#"["class"]"#);
         assert_eq!(
