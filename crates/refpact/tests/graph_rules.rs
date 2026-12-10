@@ -294,6 +294,26 @@ fn layer_options() {
             .verify(&LAYERED),
     );
     assert_eq!(both.len(), 1, "{both:?}");
+
+    // `may_not_use` forbids one downward use (such as peer layers or skipping a layer) without
+    // listing every allowed layer below it, and marks the edge red in the diagram.
+    let skipped = failed(three().may_not_use("api", ["domain"]).verify(&LAYERED));
+    assert_eq!(
+        skipped
+            .iter()
+            .map(|(rule, _)| rule.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "three: api uses only the layers it may use",
+            "three: domain does not use the layers above it",
+        ]
+    );
+    assert_eq!(uses(&skipped[0].1), api);
+    let diagram = three()
+        .may_not_use("api", ["domain"])
+        .diagram(&LAYERED, refpact::DiagramFormat::Mermaid)
+        .unwrap();
+    assert!(diagram.contains("linkStyle"), "{diagram}");
 }
 
 /// Every module must be in a layer, and layers that name what does not exist, or what the
@@ -392,6 +412,28 @@ fn layers_that_cover_the_crate_and_malformed_layers() {
     assert_eq!(
         message,
         "`domain` has two lists of the layers that may use it"
+    );
+    let message = malformed(
+        shop()
+            .may_not_use("api", [])
+            .may_not_use("api", ["api", "domian", "domain", "domain"])
+            .may_not_use("storage", ["api"])
+            .may_not_use("db", ["domain"]),
+    );
+    assert_eq!(
+        message,
+        "`api` names no layer that it may not use\n  \
+         `api` may not forbid itself\n  \
+         `domian` is not a layer\n  \
+         `api` names `domain` twice in the layers it may not use\n  \
+         `storage` may not use `api`, which the order of the layers already forbids\n  \
+         `db` is not a layer"
+    );
+    let message = malformed(shop().strict().may_not_use("api", ["storage"]));
+    assert!(
+        message
+            .contains("`api` may not use `storage`, which the order of the layers already forbids"),
+        "{message}"
     );
     let message = malformed(shop().layer("api", any_of(["crate::tools"])));
     assert_eq!(message, "two layers have the name `api`");

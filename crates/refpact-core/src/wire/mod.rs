@@ -516,6 +516,7 @@ fn constraint(value: &Value) -> Read<Constraint> {
                 "have-visibility" => Demand::HaveVisibility(get(must, "visibilities", strings)?),
                 "not-use" => Demand::NotUse(get(must, "targets", targets)?),
                 "only-use" => Demand::OnlyUse(get(must, "targets", targets)?),
+                "only-used-by" => Demand::OnlyUsedBy(get(must, "users", patterns)?),
                 "not-exceed-lines" => Demand::NotExceedLines(get(must, "lines", whole)?),
                 "custom" => return Err(CUSTOM.to_owned()),
                 other => return Err(context("type", unknown("demand", other))),

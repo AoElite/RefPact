@@ -12,8 +12,9 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use crate::check::{NoReferences, Scope, Seen, Setup};
-use crate::index::FastSet;
+use crate::index::FastMap;
 use crate::model::Declaration;
+use crate::pattern::Path;
 use crate::violation::Violation;
 
 /// What a rule about items demands: the arguments of a check, read before the evaluation.
@@ -110,13 +111,16 @@ impl Eq for CustomItems {}
 impl std::panic::UnwindSafe for CustomItems {}
 impl std::panic::RefUnwindSafe for CustomItems {}
 
+/// Selected declarations indexed by path, each with the unit number of its declaring unit.
+type ItemIndex<'a> = FastMap<&'a [String], (&'a Declaration, Option<usize>)>;
+
 /// What an [`ItemChecker`] gets: the [`Scope`] of the rule, and the declarations that the
 /// filters of the rule select. Every method of the scope can be called on it.
 pub struct ItemScope<'a> {
     scope: Scope<'a>,
     items: Vec<&'a Declaration>,
-    /// The paths of the items, made when the references inside them are asked for.
-    paths: OnceCell<FastSet<&'a [String]>>,
+    /// The selected declarations by path, with the unit number of each, made on demand.
+    by_path: OnceCell<ItemIndex<'a>>,
 }
 
 impl<'a> ItemScope<'a> {
@@ -128,8 +132,20 @@ impl<'a> ItemScope<'a> {
                 .declarations()
                 .filter(|declaration| selects(declaration))
                 .collect(),
-            paths: OnceCell::new(),
+            by_path: OnceCell::new(),
         }
+    }
+
+    fn by_path(&self) -> &ItemIndex<'a> {
+        self.by_path.get_or_init(|| {
+            let mut map = FastMap::default();
+            for &declaration in &self.items {
+                let unit = self.scope.unit(&declaration.unit);
+                map.entry(declaration.path.as_slice())
+                    .or_insert((declaration, unit));
+            }
+            map
+        })
     }
 
     /// The declarations that the rule selects, in order.
@@ -141,17 +157,33 @@ impl<'a> ItemScope<'a> {
     /// the facts. The innermost item of a reference is the `item` of its fact. A reference
     /// outside every item, such as an import at the top of a unit, is not one of them.
     pub fn item_references(&self) -> impl Iterator<Item = Seen<'a>> + '_ {
-        let paths = self.paths.get_or_init(|| {
-            self.items
-                .iter()
-                .map(|declaration| declaration.path.as_slice())
-                .collect()
-        });
+        let paths = self.by_path();
         self.scope.references().filter(move |seen| {
-            seen.fact
-                .item
-                .as_ref()
-                .is_some_and(|item| (1..=item.len()).any(|length| paths.contains(&item[..length])))
+            seen.fact.item.as_ref().is_some_and(|item| {
+                (1..=item.len()).any(|length| paths.contains_key(&item[..length]))
+            })
+        })
+    }
+
+    /// The references that the rule sees that refer to a selected declaration (the declaration
+    /// itself or a member below its path) from outside the unit that declares it, in the order
+    /// of the facts. Each entry is the reference, the first matching path of `[target, aliases..]`,
+    /// and the declaration that it refers to.
+    pub fn references_to_items(
+        &self,
+    ) -> impl Iterator<Item = (Seen<'a>, &'a Path, &'a Declaration)> + '_ {
+        let paths = self.by_path();
+        self.scope.references().filter_map(move |seen| {
+            if paths.is_empty() {
+                return None;
+            }
+            let (hit, declaration) = seen.reference.paths().find_map(|path| {
+                let (declaration, decl_unit) = (1..=path.len())
+                    .rev()
+                    .find_map(|length| paths.get(&path[..length]).copied())?;
+                (decl_unit != Some(seen.unit)).then_some((path, declaration))
+            })?;
+            Some((seen, hit, declaration))
         })
     }
 }

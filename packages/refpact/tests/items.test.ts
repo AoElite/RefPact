@@ -306,4 +306,34 @@ it("negated item filters, visibility demands, and package-level exports", () => 
   expect(items(rule("fields are private").items(anyOf("src/api.ts")).ofKind("field").mustHaveVisibility("private"), lib)).toEqual([
     "src/api.ts#PublicApi#open",
   ]);
+
+  // Item-level incoming dependency checks (`mustOnlyBeImportedBy` and `importsOfItems`), without `resolveUses`.
+  const incoming = loadProjectFromMemory({
+    "src/domain.ts": "export interface Repository {}\n",
+    "src/storage.ts": [
+      'import type { Repository } from "./domain";',
+      "export class PgRepo implements Repository {}",
+      "export class Config {}",
+      "export function make(): PgRepo { return new PgRepo(); }",
+    ].join("\n"),
+    "src/facade.ts": 'export { PgRepo } from "./storage";\n',
+    "src/service.ts": 'import { PgRepo } from "./storage";\nexport const repo = new PgRepo();\n',
+    "src/api.ts": 'import { PgRepo } from "./facade";\nimport { Config } from "./storage";\nexport const out = [PgRepo, Config];\n',
+  });
+  const restricted = rule("repositories are imported by services only")
+    .items(all())
+    .implementing(anyOf("src/domain.ts#Repository"))
+    .mustOnlyBeImportedBy(anyOf("src/service.ts", "src/facade.ts"));
+  expect(imports(restricted, incoming)).toEqual(["src/api.ts:1:10"]);
+  const customIncoming = rule("custom incoming check")
+    .items(all())
+    .implementing(anyOf("src/domain.ts#Repository"))
+    .mustSatisfy((scope) =>
+      scope
+        .importsOfItems()
+        .filter(({ seen }) => seen.file.join("/") === "src/api.ts")
+        .map(({ seen, item }) => scope.violationAt(seen.fact, `imports ${item.name}`)),
+    )
+    .evaluate(incoming);
+  expect(customIncoming.ok && customIncoming.violations.map((v) => `${v.file}:${v.line}`)).toEqual(["src/api.ts:1"]);
 });

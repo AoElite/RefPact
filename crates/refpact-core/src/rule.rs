@@ -195,6 +195,9 @@ pub enum Demand {
     /// Every reference inside the item must lead to one of the targets, or stay inside its
     /// own unit (SPEC 4.12).
     OnlyUse(Targets),
+    /// Only the units that a user pattern matches, and the unit that declares the item, may
+    /// refer to the item (SPEC 4.12).
+    OnlyUsedBy(Vec<RawPattern>),
     /// The item must have at most this number of lines (SPEC 4.16).
     NotExceedLines(u32),
     /// A check of the user (SPEC 4.15), over the declarations that the filters select. Like

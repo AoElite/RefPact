@@ -406,6 +406,24 @@ impl ItemSelection {
         self.rule(Demand::OnlyUse(targets.into().targets()))
     }
 
+    /// Only the modules that a user pattern matches, and the module that declares each item,
+    /// may refer to the selected items (or to members below their paths).
+    ///
+    /// ```no_run
+    /// use refpact::{all, any_of, rule, Crate};
+    ///
+    /// let app = Crate::load(env!("CARGO_MANIFEST_DIR")).unwrap();
+    ///
+    /// rule("repositories are used by services only")
+    ///     .items(all())
+    ///     .implementing(any_of(["crate::domain::Repository"]))
+    ///     .must_only_be_used_by(any_of(["crate::service::**"]))
+    ///     .check(&app);
+    /// ```
+    pub fn must_only_be_used_by(self, users: AnyOf) -> Rule {
+        self.rule(Demand::OnlyUsedBy(users.split()))
+    }
+
     /// The items must pass a check of your own: a closure that gets the [`ItemScope`] of
     /// the rule and returns the violations. The scope has the items that the filters above
     /// select, the references inside them, and all that the [`Scope`](crate::Scope) of a

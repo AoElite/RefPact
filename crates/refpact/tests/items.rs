@@ -414,4 +414,84 @@ fn exported_items() {
         ),
         ["crate::Order::id"]
     );
+
+    // Item-level incoming dependency checks (`must_only_be_used_by` and `references_to_items`).
+    let incoming = Crate::from_memory(
+        "src/lib.rs",
+        &[
+            (
+                "src/lib.rs",
+                "pub mod api;\n\
+                 pub mod domain;\n\
+                 pub mod facade;\n\
+                 pub mod service;\n\
+                 pub mod storage;\n",
+            ),
+            ("src/domain.rs", "pub trait Repository {}\n"),
+            (
+                "src/storage.rs",
+                "use crate::domain::Repository;\n\
+                 pub struct PgRepo;\n\
+                 impl PgRepo { pub fn new() -> PgRepo { PgRepo } }\n\
+                 impl Repository for PgRepo {}\n\
+                 pub struct Config;\n",
+            ),
+            ("src/facade.rs", "pub use crate::storage::PgRepo;\n"),
+            (
+                "src/service.rs",
+                "use crate::storage::PgRepo;\n\
+                 pub fn run() -> PgRepo { PgRepo::new() }\n",
+            ),
+            (
+                "src/api.rs",
+                "use crate::facade::PgRepo;\n\
+                 use crate::storage::Config;\n\
+                 pub fn handle() -> (PgRepo, Config) { (PgRepo::new(), Config) }\n",
+            ),
+        ],
+    )
+    .unwrap();
+    let violations = rule("repositories are used by services only")
+        .items(all())
+        .implementing(any_of(["crate::domain::Repository"]))
+        .must_only_be_used_by(any_of(["crate::service", "crate::facade"]))
+        .evaluate(&incoming)
+        .unwrap();
+    let reported: Vec<(String, String)> = violations
+        .iter()
+        .map(|violation| match &violation.detail {
+            Detail::Uses { item, target, .. } => {
+                assert!(item.is_none());
+                (violation.unit.join("::"), target.join("::"))
+            }
+            other => panic!("not a use: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            ("crate::api".to_owned(), "crate::storage::PgRepo".to_owned()),
+            ("crate::api".to_owned(), "crate::storage::PgRepo".to_owned()),
+            (
+                "crate::api".to_owned(),
+                "crate::storage::PgRepo::new".to_owned()
+            ),
+        ]
+    );
+    // Custom checks see the same incoming item references via `ItemScope::references_to_items`.
+    let custom = rule("custom incoming check")
+        .items(all())
+        .implementing(any_of(["crate::domain::Repository"]))
+        .must_satisfy(|scope| {
+            scope
+                .references_to_items()
+                .filter(|(seen, _, _)| seen.fact.unit.join("::") == "crate::api")
+                .map(|(seen, _, decl)| {
+                    scope.violation_at(seen.fact, Detail::custom(format!("uses {}", decl.name)))
+                })
+                .collect()
+        })
+        .evaluate(&incoming)
+        .unwrap();
+    assert_eq!(custom.len(), 3);
 }

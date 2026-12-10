@@ -333,8 +333,10 @@ rule("the ui does not reach the file system")
   `ignoringImport(..)`, `because(..)` and `asWarning()`. A filter
   applies to all layers and to their diagram, and `rules()` gives the rules as values. The
   options are `strict()`,
-  `mayOnlyImport(layer, ...layers)`, `mayOnlyBeImportedBy(layer, ...layers)` and
-  `everyFileInALayer(selection)`, as `strict`, `may_only_use`, `may_only_be_used_by` and
+  `mayOnlyImport(layer, ...layers)`, `mayOnlyBeImportedBy(layer, ...layers)`,
+  `mayNotImport(layer, ...layers)` and
+  `everyFileInALayer(selection)`, as `strict`, `may_only_use`, `may_only_be_used_by`,
+  `may_not_use` and
   `every_module_in_a_layer` in Rust. A restricted layer has the rule
   `<layers>: <layer> imports only the layers it may import`.
 - **Exemptions.** `ignoringImport(anyOf("src/config.ts"), anyOf(pkg("node:fs")))` lets the
@@ -373,6 +375,9 @@ rule("no emitters in the domain").items(anyOf("src/domain/**")).extending(anyOf(
   interfaces, and `decoratedWith` the decorators of a class. A target is the declaration of
   the name, as in `mustNotImport`: `src/domain/port.ts#Repository`, or `pkg("node:events")`
   for a class of a package.
+- `mustOnlyBeImportedBy(files)` restricts which files (besides the declaring file) may import
+  the selected items or members below their paths, including through barrel files. It does not
+  require `resolveUses`.
 
 ### Fields and methods in TypeScript
 

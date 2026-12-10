@@ -23,6 +23,7 @@ impl ItemCheck for Demand {
             Demand::HaveVisibility(visibilities) => demands::have_visibility(visibilities, setup),
             Demand::NotUse(targets) => demands::not_use(targets, setup),
             Demand::OnlyUse(targets) => demands::only_use(targets, setup),
+            Demand::OnlyUsedBy(users) => demands::only_used_by(users, setup),
             Demand::NotExceedLines(limit) => lengths::items(*limit, setup),
             Demand::Custom(custom) => custom.prepare(setup),
         }

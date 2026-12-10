@@ -253,6 +253,23 @@ export class ItemSelection {
     return this.rule({ type: "only-use", targets: this.maker.targets(targets) });
   }
 
+  /**
+   * Only the files that an importer pattern matches, and the file that declares each item,
+   * may import the selected items (or members below their paths). Does not require
+   * `resolveUses`.
+   *
+   * ```ts
+   * rule("repositories are imported by services only")
+   *   .items(anyOf("src/**"))
+   *   .named("*Repository")
+   *   .mustOnlyBeImportedBy(anyOf("src/services/**"))
+   *   .check(app);
+   * ```
+   */
+  mustOnlyBeImportedBy(importers: AnyOf<string>): ImportRule {
+    return this.rule({ type: "only-used-by", users: importers.patterns.map(this.maker.file) });
+  }
+
   /** Each item must have a decorator that is one of the targets. */
   mustBeDecoratedWith(targets: AnyOf): ImportRule {
     return this.rule({ type: "have", ...this.relate("decorator", targets) });

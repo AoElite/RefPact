@@ -34,6 +34,7 @@ pub fn layers(name: impl Into<String>) -> Layers {
         strict: false,
         may_only_use: Vec::new(),
         may_only_be_used_by: Vec::new(),
+        may_not_use: Vec::new(),
         covered: None,
     }
 }
@@ -50,6 +51,8 @@ pub struct Layers {
     may_only_use: Vec<(String, Vec<String>)>,
     /// For a layer, the only layers that may use it.
     may_only_be_used_by: Vec<(String, Vec<String>)>,
+    /// For a layer, layers below it that it must not use.
+    may_not_use: Vec<(String, Vec<String>)>,
     /// The modules that must each be in a layer.
     covered: Option<Modules>,
 }
@@ -103,6 +106,20 @@ impl Layers {
     ) -> Layers {
         let layers = layers.into_iter().map(str::to_owned).collect();
         self.may_only_be_used_by.push((layer.to_owned(), layers));
+        self
+    }
+
+    /// The layer must not use these layers. Each of them must be below it, and right below it
+    /// when the layers are [strict](Layers::strict). Use this for peer layers that sit at the
+    /// same level, or to forbid one downward use without listing every layer that the layer
+    /// may use.
+    pub fn may_not_use<'a>(
+        mut self,
+        layer: &str,
+        layers: impl IntoIterator<Item = &'a str>,
+    ) -> Layers {
+        let layers = layers.into_iter().map(str::to_owned).collect();
+        self.may_not_use.push((layer.to_owned(), layers));
         self
     }
 
@@ -303,6 +320,37 @@ impl Layers {
             }
             for (from, keep) in keep.into_iter().enumerate() {
                 allowed[from][to] &= keep;
+            }
+        }
+        let mut forbidden_pairs: Vec<(usize, usize)> = Vec::new();
+        for (layer, list) in &self.may_not_use {
+            let Some(from) = position(layer, &mut problems) else {
+                continue;
+            };
+            if list.is_empty() {
+                problems.push(format!("`{layer}` names no layer that it may not use"));
+                continue;
+            }
+            for name in list {
+                match position(name, &mut problems) {
+                    Some(to) if to == from => {
+                        problems.push(format!("`{layer}` may not forbid itself"));
+                    }
+                    Some(to) if ordered(from, to) => {
+                        if forbidden_pairs.contains(&(from, to)) {
+                            problems.push(format!(
+                                "`{layer}` names `{name}` twice in the layers it may not use"
+                            ));
+                        } else {
+                            forbidden_pairs.push((from, to));
+                            allowed[from][to] = false;
+                        }
+                    }
+                    Some(_) => problems.push(format!(
+                        "`{layer}` may not use `{name}`, which the order of the layers already forbids"
+                    )),
+                    None => {}
+                }
             }
         }
         if problems.is_empty() {

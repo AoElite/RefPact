@@ -40,7 +40,7 @@ function pathEquals(a: Path, b: Path): boolean {
 }
 
 /** The number of cases the directory holds. A harness that runs fewer cases must fail. */
-const EXPECTED_CASES = 317;
+const EXPECTED_CASES = 326;
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = { [key: string]: Json };
@@ -219,6 +219,8 @@ function items(json: JsonObject, separator: string): Items {
       demand = { type: "not-use", targets: targetsOf(given["not_use"], separator) };
     } else if (given["only_use"] !== undefined) {
       demand = { type: "only-use", targets: targetsOf(given["only_use"], separator) };
+    } else if (given["only_used_by"] !== undefined) {
+      demand = { type: "only-used-by", users: paths(given["only_used_by"], separator) };
     } else if (given["have_modifier"] !== undefined) {
       demand = { type: "have-modifier", modifiers: strings(given["have_modifier"], "have_modifier") };
     } else if (given["have_visibility"] !== undefined) {

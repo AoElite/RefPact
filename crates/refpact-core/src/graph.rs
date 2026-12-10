@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
+use std::sync::OnceLock;
 
 use crate::index::FastSet;
 use crate::model::{Fact, FactSet, What};
@@ -91,6 +92,8 @@ pub struct Graph<'a> {
     facts: &'a FactSet,
     nodes: Cow<'a, [Path]>,
     edges: Vec<Vec<Edge<'a>>>,
+    /// Reverse adjacency list, built lazily on the first call to [`Graph::incoming`].
+    incoming: OnceLock<Vec<Vec<IncomingEdge<'a>>>>,
 }
 
 /// Nodes that reach each other, with one of their cycles. See [`Graph::tangles`].
@@ -131,6 +134,7 @@ impl<'a> Graph<'a> {
             facts,
             nodes,
             edges,
+            incoming: OnceLock::new(),
         }
     }
 
@@ -155,20 +159,21 @@ impl<'a> Graph<'a> {
     }
 
     /// The incoming edges of a node: edges from other nodes that lead to `node`, in node order.
-    pub fn incoming(&self, node: usize) -> Vec<IncomingEdge<'a>> {
-        let mut found = Vec::new();
-        for (from, edges) in self.edges.iter().enumerate() {
-            for edge in edges {
-                if edge.to == node {
-                    found.push(IncomingEdge {
+    pub fn incoming(&self, node: usize) -> &[IncomingEdge<'a>] {
+        let all = self.incoming.get_or_init(|| {
+            let mut found: Vec<Vec<IncomingEdge<'a>>> = vec![Vec::new(); self.edges.len()];
+            for (from, edges) in self.edges.iter().enumerate() {
+                for edge in edges {
+                    found[edge.to].push(IncomingEdge {
                         from,
                         fact: edge.fact,
                         target: edge.target,
                     });
                 }
             }
-        }
-        found
+            found
+        });
+        &all[node]
     }
 
     /// The fact of the reference that makes an edge, by the node and the number of its edge.
