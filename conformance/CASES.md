@@ -1189,6 +1189,8 @@ Paths are printed with the separator `/`.
 | 4 | `src/app/util.ts` | `src/app/util.ts:9:1` | dynamic-import `src/db/client.ts` |  |
 | 5 | `src/db/index.ts` | `src/db/index.ts:1:1` | import `src/db/client.ts/#query` |  |
 
+Closed patterns: `npm:lodash/#*`, `node:*`.
+
 ### files under one path must not import one file, also through a barrel file
 
 ```json
@@ -1319,6 +1321,45 @@ Result:
 ```text
 rule `r` cannot be checked:
   target pattern `src/db/client.ts/#gone` matches nothing in the analysed code
+```
+
+### error: an export that a closed package does not have, also as a glob
+
+```json
+{"must_not_use":{"any_of":[["npm:lodash","#de*"],["npm:lodash","#gone"],["npm:lodash","#go*"]]},"name":"r","subjects":{"all":true}}
+```
+
+Result:
+
+```text
+rule `r` cannot be checked:
+  target pattern `npm:lodash/#gone` matches nothing in the analysed code
+  target pattern `npm:lodash/#go*` matches nothing in the analysed code
+```
+
+### error: a first segment that a closed pattern covers and no item has
+
+```json
+{"must_not_use":{"any_of":[["node:fs"],["node:gone","promises"]]},"name":"r","subjects":{"all":true}}
+```
+
+Result:
+
+```text
+rule `r` cannot be checked:
+  target pattern `node:gone/promises` matches nothing in the analysed code
+```
+
+### what no closed pattern covers is not checked: a subpath, a package that is not closed, a glob for packages, an unverified target
+
+```json
+{"must_not_use":{"any_of":[["npm:lodash","fp"],["npm:lodash","fp","#gone"],["npm:@acme/gone","#gone"],["npm:*","#gone"],["node:fs","#gone"]],"unverified":[["npm:lodash","#gone"]]},"name":"r","subjects":{"all":true}}
+```
+
+Result:
+
+```text
+No violation.
 ```
 
 ## 09-only.json

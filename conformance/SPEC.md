@@ -61,6 +61,7 @@ FactSet {
   relations      all relations this front end can produce
   modifiers      all modifiers of declarations this front end can produce
   properties     the names of all properties of references this front end can produce
+  closed         patterns outside the units for which `items` holds every path that they match (section 5.1); may be empty
   attached_prefixes   segments that reports print without a separator, by prefix
   hidden_prefixes     prefixes that reports leave out of the first segment
 }
@@ -141,7 +142,7 @@ segments are joined with `separator`. A segment after the first that starts with
 `hidden_prefixes` that it starts with. Both lists are empty unless the front end gives them.
 The TypeScript front end gives `["#"]` and `["npm:"]`, with the separator `/`: the path
 `["npm:lodash", "fp", "#map"]` prints as `lodash/fp#map`. Errors (section 5) print the
-patterns of a rule joined with `separator` only.
+patterns of a rule in the path format too, so that the text is the pattern as it was written.
 
 ## 4. Rules
 
@@ -679,7 +680,7 @@ Then the rule:
 | 6 | checks 2 to 5 gave no error, and no unit is selected | `no-subjects` | | |
 | 7 | (uses) no pattern in either list | `empty-list` | `target` | |
 | 8 | (uses) a pattern of `any_of` is invalid | `invalid-pattern` | `target` | pattern |
-| 8 | (uses) a pattern of `any_of` is internal and not grounded | `pattern-matches-nothing` | `target` | pattern |
+| 8 | (uses) a pattern of `any_of` is checked and not grounded (section 5.1) | `pattern-matches-nothing` | `target` | pattern |
 | 9 | (uses) a pattern of `unverified` is invalid | `invalid-pattern` | `unverified-target` | pattern |
 | 7 | (`must_not_contain`) the list is `[]` | `empty-list` | `marker` | |
 | 8 | (`must_not_contain`) a marker is not in the fact set's `markers` | `unknown-marker` | `marker` | marker |
@@ -713,7 +714,7 @@ Then the rule:
 | 11 | (`items`, `have`) the relation is not in the fact set's `relations` | `unknown-relation` | `relation` | relation |
 | 11 | (`items`, `have`) `any_of` is `[]` | `empty-list` | `required` | |
 | 11 | (`items`, `have`) a pattern is invalid | `invalid-pattern` | `required` | pattern |
-| 11 | (`items`, `have`) a pattern is internal and not grounded (section 5.1) | `pattern-matches-nothing` | `required` | pattern |
+| 11 | (`items`, `have`) a pattern is checked and not grounded (section 5.1) | `pattern-matches-nothing` | `required` | pattern |
 | 11 | (`items`, `have_modifier`) the list is `[]` | `empty-list` | `required-modifier` | |
 | 11 | (`items`, `have_modifier`) a modifier is not in the fact set's `modifiers` | `unknown-modifier` | `required-modifier` | modifier |
 | 11 | (`items`, `not_use` or `only_use`) the checks 7 to 9 of the uses | | `target` or `unverified-target` | |
@@ -736,7 +737,7 @@ Then the rule:
 | 13 | an exception of a `from` matches no unit | `pattern-matches-nothing` | `exemption-exception` | pattern |
 | 13 | an exemption has `to: []` | `empty-list` | `exemption-to` | |
 | 13 | a `to` pattern is invalid | `invalid-pattern` | `exemption-to` | pattern |
-| 13 | a `to` pattern is internal and not grounded (section 5.1) | `pattern-matches-nothing` | `exemption-to` | pattern |
+| 13 | a `to` pattern is checked and not grounded (section 5.1) | `pattern-matches-nothing` | `exemption-to` | pattern |
 | 14 | checks 1 to 13 gave no error, and an exemption is not used | `unused-exemption` | `exemption` | the exemption |
 
 A rule has one constraint, so only the checks of one constraint apply; the numbers 7 to 11
@@ -760,9 +761,10 @@ that selects only roots cannot fail.
 Every pattern is checked on its own. A list with one good pattern and one that matches nothing
 is an error. This is the property that stops a longer list from silently weakening a rule.
 
-### 5.1 Internal and grounded target patterns
+### 5.1 Target patterns that are checked for existence
 
-The core can check that a target exists only for targets inside the analysed project.
+The core can check that a target exists only where the fact set says what exists: inside the
+analysed project, and outside it under the patterns of `closed`.
 
 - A target pattern is *internal* when its first segment has no `*` and is equal to the first
   segment of at least one unit.
@@ -771,10 +773,24 @@ The core can check that a target exists only for targets inside the analysed pro
   - some item path is equal to the first `k` segments of the pattern, these `k` segments have
     no `*`, and the pattern has more than `k` segments. (The pattern names something inside a
     known item. The fact set does not list what items contain.)
+- A target pattern that is not internal is *closed* by a pattern `Q` of `closed` with `k`
+  segments when it has at least `k` segments, none of its first `k` segments is `**`, and `Q`
+  matches these `k` segments exactly, each read as text. (A `*` of `Q` then stands for
+  everything that a `*` of the segment can be, so `Q` matches every path that the `k` segments
+  match.) The pattern is then *grounded* for `Q` when its first `k` segments match the first
+  `k` segments of at least one path of `items`. A pattern that several patterns of `closed`
+  close must be grounded for each of them.
+- A pattern is *checked* when it is internal or closed.
 
-Patterns that are not internal (for example `std::fs`) are not checked. Patterns in
-`unverified` are not checked. `unverified` exists for internal names that the front end cannot
-see, such as items that a macro generates.
+A front end puts a pattern in `closed` only when `items` holds every path that the pattern
+matches. The TypeScript front end gives `["node:*"]`, with each module of Node as an item, and
+`["npm:lodash", "#*"]` for a package whose exports the compiler lists. `["node:gone"]` and
+`["npm:lodash", "#gone"]` are then errors. `["npm:lodash", "fp"]` is a subpath that no closed
+pattern matches, so it is not checked.
+
+Patterns that are not checked (for example `std::fs`) can name nothing without an error.
+Patterns in `unverified` are not checked. `unverified` exists for names that the front end
+cannot see, such as items that a macro generates.
 
 ## 6. JSON encoding of the cases
 
@@ -793,7 +809,7 @@ Each file in `cases/` is one object:
 - A path or a pattern is a string, which is split at the file's `separator`, or an array of
   segments, which is used as it is. Arrays allow segments that contain the separator, and
   allow invalid patterns to be written.
-- In `facts`, the keys `unit_lines`, `unit_files`, `items`, `kinds`, `markers`, `tags` default to `[]`.
+- In `facts`, the keys `unit_lines`, `unit_files`, `items`, `closed`, `kinds`, `markers`, `tags` default to `[]`.
 - In `facts`, `declarations`, `item_kinds`, `member_kinds`, `visibilities`, `relations`, `modifiers` and
   `properties` default to `[]`. A declaration is `{ "path", "name", "unit", "file", "line", "column",
   "end_line", "tags", "kind", "visibility", "relations", "modifiers" }`; `column` defaults to

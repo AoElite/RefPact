@@ -15,8 +15,13 @@ pub struct FactSet {
     /// The file of each unit, in the order of `units`. Empty for front ends that do not
     /// give them: the file of a unit is then that of its first fact.
     pub unit_files: Vec<String>,
-    /// Paths of all known named things inside units.
+    /// Paths of all known named things inside units, and of the named things that `closed`
+    /// covers.
     pub items: Vec<Path>,
+    /// Patterns of paths outside the units for which `items` holds every path that they
+    /// match: all modules of the standard library by name, or all exports of one package. A
+    /// target that such a pattern covers is checked for existence (SPEC 5.1). Default: none.
+    pub closed: Vec<RawPattern>,
     /// All reference kinds the front end can produce.
     pub kinds: Vec<String>,
     /// All markers the front end can produce.

@@ -74,6 +74,13 @@ export interface CompilerProject {
    * this is one round trip for each module.
    */
   exportsOf(module: TsSymbol): ReadonlyMap<string, TsSymbol>;
+  /**
+   * True when the module has `export =`, as the types of a CommonJS package have. An import
+   * can then name a property of the exported value, so {@link CompilerProject.exportsOf} does
+   * not hold every name that an import can have. With the native compiler this is one round
+   * trip for each module.
+   */
+  hasExportAssignment(module: TsSymbol): boolean;
 }
 
 export interface CompilerSession {

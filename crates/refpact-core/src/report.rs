@@ -2,7 +2,7 @@
 
 use crate::error::{ErrorCode, Role, RuleError};
 use crate::model::{Certainty, FactSet};
-use crate::pattern::Path;
+use crate::pattern::print_path;
 use crate::rule::Severity;
 use crate::violation::{Detail, Step, Violation};
 
@@ -41,27 +41,13 @@ impl PathFormat {
     }
 
     /// Prints a path.
-    pub fn print(&self, path: &Path) -> String {
-        let mut text = String::new();
-        for (index, segment) in path.iter().enumerate() {
-            if index == 0 {
-                let hidden = self
-                    .hidden_prefixes
-                    .iter()
-                    .find_map(|prefix| segment.strip_prefix(prefix.as_str()));
-                text.push_str(hidden.unwrap_or(segment));
-            } else {
-                if !self
-                    .attached_prefixes
-                    .iter()
-                    .any(|prefix| segment.starts_with(prefix.as_str()))
-                {
-                    text.push_str(&self.separator);
-                }
-                text.push_str(segment);
-            }
-        }
-        text
+    pub fn print(&self, path: &[String]) -> String {
+        print_path(
+            path,
+            &self.separator,
+            &self.attached_prefixes,
+            &self.hidden_prefixes,
+        )
     }
 }
 

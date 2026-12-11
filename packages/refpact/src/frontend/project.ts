@@ -15,6 +15,7 @@ import { collectDeclarations, ITEM_KINDS, MEMBER_KINDS, MODIFIERS, RELATIONS, VI
 import { collectAccesses, collectGlobalUses, collectMarkers, collectMemberUses, collectModuleUses, collectNameSites, GLOBAL_KIND, KINDS, MARKERS, MEMBER_KIND } from "./imports.ts";
 import type { Kind, ModuleUse } from "./imports.ts";
 import { ATTACHED_PREFIXES, exportSegment, globalSegment, HIDDEN_PREFIXES, nodeSegment, packageSegment } from "./paths.ts";
+import { OutsideModules } from "./outside.ts";
 import { isStyleFile, parseComponentStyles, parseStyleImports, STYLE_EXTENSIONS } from "./styles.ts";
 import type { StyleImport } from "./styles.ts";
 
@@ -613,6 +614,7 @@ function analyse(
 
   const facts: Fact[] = [];
   const items: Path[] = [];
+  const outside = new OutsideModules();
   const declarations: Declaration[] = [];
   const unitLines: number[] = [];
   const exportedKeys = new Set<string>();
@@ -642,7 +644,7 @@ function analyse(
       fileTags.push(directive);
     }
     const isEntry = entryUnits.has(rel);
-    const found = factsOfFile(unit, sourceFile, lookup, members, nameUses, fileTags, isEntry);
+    const found = factsOfFile(unit, sourceFile, lookup, members, nameUses, fileTags, isEntry, outside);
     if (includeStyles && unit.componentFile !== undefined && existsSync(unit.componentFile)) {
       const rawComponent = readFileSync(unit.componentFile, "utf8");
       for (const styleImport of parseComponentStyles(rawComponent)) {
@@ -694,12 +696,14 @@ function analyse(
     tags.push(TAG_USE_CLIENT, TAG_USE_SERVER);
   }
 
+  const listed = outside.listed(facts);
   let factSet: FactSet = {
     separator: "/",
     units: ordered.map((unit) => unit.path),
     unitLines,
     unitFiles: ordered.map((unit) => unit.path.join("/")),
-    items,
+    items: [...items, ...listed.items],
+    closed: listed.closed,
     kinds: members ? [...KINDS, MEMBER_KIND] : [...KINDS],
     markers: [...MARKERS],
     tags,
@@ -1241,6 +1245,7 @@ function factsOfFile(
   resolveUses: boolean,
   fileTags: readonly string[],
   isEntry: boolean,
+  outside: OutsideModules,
 ): { facts: Fact[]; exportNames: string[]; declarations: Declaration[]; exportedTargets: Path[]; exportedDefaultUnits: Path[] } {
   const project = unit.project;
   const file = unit.path.join("/");
@@ -1393,9 +1398,13 @@ function factsOfFile(
       return;
     }
     // The compiler knows the module of a specifier that is one string in the place.
-    const known = computed === undefined ? declaredFile(symbol(indexes.specifier), project) : undefined;
+    const moduleSymbol = computed === undefined ? symbol(indexes.specifier) : undefined;
+    const known = declaredFile(moduleSymbol, project);
     const module = resolveModule(use.specifier, unit, known, lookup, use.asset === true);
     resolved.set(use, module);
+    if (moduleSymbol !== undefined) {
+      outside.see(module.base, moduleSymbol, project);
+    }
     // The compiler resolves a specifier that is one string. For another one, and for the file
     // of `new URL(..)`, which need not be a module, nothing says that it leads nowhere.
     if (module.note === NOT_RESOLVED && computed === undefined && use.asset !== true) {

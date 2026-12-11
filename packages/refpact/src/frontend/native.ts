@@ -18,6 +18,9 @@ import type { API, Checker, Program, Project, Snapshot, SymbolFlags, Symbol as N
 import type { Backend, CompilerProject, CompilerSession, Installed, SourceFile } from "./compiler.ts";
 import type { ComponentFiles } from "./components.ts";
 
+/** The name that the compiler gives to `export =` in the exports of a module. */
+const EXPORT_ASSIGNMENT = "export=";
+
 /** The parts of the 7.1 client that are not as in 7.0. */
 interface Api71 {
   createSnapshot(params: { openProjects: string[] }): Snapshot71;
@@ -283,5 +286,6 @@ function wrap(client: Client, root: string, configFile: string, { program, check
       }
       return found;
     },
+    hasExportAssignment: (module) => ((module as NativeSymbol).getExports() as ReadonlyMap<string, unknown>).has(EXPORT_ASSIGNMENT),
   };
 }

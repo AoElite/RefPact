@@ -20,8 +20,10 @@ The first line of the report tells the case:
 
 ## A new rule
 
-- See it red one time: when the code is clean, add a use that the rule forbids, run the test,
-  and remove it. A misspelled name of another crate or package passes silently.
+- See it red one time: when the code is clean, add a use that the rule forbids, run the test
+  of that rule alone (`cargo test <name>`, `vitest -t "<name>"`, `node --test
+  --test-name-pattern "<name>"`), and remove it. A misspelled name of another crate or package
+  passes silently. In TypeScript, a misspelled export of a package is `cannot be checked`.
 - Rust: `crate::domain` is one module, and `crate::domain::**` is that module and all below it.
 - For violations that were there before the rule, check with a baseline
   (`check_with_baseline`, `checkWithBaseline`) and write the file with

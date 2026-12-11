@@ -1,6 +1,7 @@
 // The rule vocabulary on the planted fixture: combination, errors, filters and reports.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 import { expect, it } from "vitest";
 
 import { all, allExcept, anyOf, ArchitectureError, loadProject, pkg, rule, unverified } from "../src/index.ts";
@@ -101,7 +102,7 @@ it("no list weakens a rule", () => {
     // an export that the file does not have
     {
       expect(errors(rule("r").files(all()).mustNotImport(anyOf("src/db/client.ts#qeury")))).toEqual([
-        "pattern-matches-nothing target src/db/client.ts/#qeury",
+        "pattern-matches-nothing target src/db/client.ts#qeury",
       ]);
       expect(lines(rule("r").files(anyOf("src/forms/import_named.ts")).mustNotImport(anyOf("src/db/client.ts#query")))).toHaveLength(1);
     }
@@ -113,10 +114,34 @@ it("no list weakens a rule", () => {
       expect(errors(rule("").files(all()).mustNotImport(target))).toEqual(["empty-name"]);
     }
 
-    // packages are not checked for existence, and neither are unverified targets
+    // an export that a package does not have, and a module that Node does not have
     {
-      expect(lines(rule("r").files(all()).mustNotImport(anyOf(pkg("no-such-package"))))).toEqual([]);
-      expect(lines(rule("r").files(all()).mustNotImport(unverified("src/generated/schema.ts")))).toEqual([]);
+      const misspelled = anyOf(
+        pkg("fakepkg").export("thnig"),
+        pkg("fakepkg/sub").export("subb"),
+        pkg("fakepkg").export("zz*"),
+        pkg("@fixture/scoped").export("scopde"),
+        pkg("node:fss"),
+        pkg("node:fs").export("readFileSycn"),
+      );
+      expect(errors(rule("r").files(all()).mustNotImport(misspelled))).toEqual([
+        "pattern-matches-nothing target fakepkg#thnig",
+        "pattern-matches-nothing target fakepkg/sub#subb",
+        "pattern-matches-nothing target fakepkg#zz*",
+        "pattern-matches-nothing target @fixture/scoped#scopde",
+        "pattern-matches-nothing target node:fss",
+        "pattern-matches-nothing target node:fs#readFileSycn",
+      ]);
+      const exist = anyOf(pkg("fakepkg").export("th*"), pkg("fakepkg").export("default"), pkg("fs/promises"), pkg("node:*"));
+      expect(lines(rule("r").files(anyOf("src/forms/package_*.ts")).mustNotImport(exist))).toHaveLength(3);
+    }
+
+    // a package, a subpath of it and a list of packages are not checked for existence, and
+    // neither are unverified targets
+    {
+      const unknown = anyOf(pkg("no-such-package").export("gone"), pkg("fakepkg/gone").export("gone"), pkg("fake*").export("gone"));
+      expect(lines(rule("r").files(all()).mustNotImport(unknown))).toEqual([]);
+      expect(lines(rule("r").files(all()).mustNotImport(unverified("src/generated/schema.ts", pkg("fakepkg").export("thnig"), pkg("node:fss"))))).toEqual([]);
       const mixed = rule("r").files(anyOf("src/forms/import_named.ts")).mustNotImport(anyOf("src/db/client.ts").andUnverified("src/generated/**"));
       expect(lines(mixed)).toHaveLength(1);
     }
@@ -233,6 +258,19 @@ it("one export of a package", () => {
       const clean = rule("r").files(anyOf("src/forms/local_names.ts")).mustNotImport(anyOf("src/db/client.ts"));
       expect(clean.verify(planted)).toBeUndefined();
       clean.check(planted);
+    }
+
+    // the error has the failure, and a test runner that prints an error prints the report one time
+    {
+      let thrown: unknown;
+      try {
+        violated.check(planted);
+      } catch (error) {
+        thrown = error;
+      }
+      expect((thrown as ArchitectureError).failure.type).toBe("violated");
+      expect(inspect(thrown).split("is violated in 3 place")).toHaveLength(2);
+      expect(inspect(thrown)).not.toContain("failure");
     }
 
     // an error of the rule is a failure too

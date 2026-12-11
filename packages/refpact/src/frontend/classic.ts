@@ -110,6 +110,7 @@ function open(ts: Compiler, configFile: string, files: ComponentFiles | undefine
       }
       return found;
     },
+    hasExportAssignment: (module) => (native(module).exports as ReadonlyMap<string, unknown> | undefined)?.has(EXPORT_ASSIGNMENT) === true,
   };
 }
 
@@ -148,6 +149,8 @@ class PackageFiles {
 const keptFiles = new Map<string, PackageFiles>();
 /** How many sets of options have their files kept. A process seldom loads more. */
 const KEPT_OPTIONS = 4;
+/** The name that the compiler gives to `export =` in the exports of a module. */
+const EXPORT_ASSIGNMENT = "export=";
 
 /**
  * The kept files for these options. The options decide how a file is parsed and bound, so

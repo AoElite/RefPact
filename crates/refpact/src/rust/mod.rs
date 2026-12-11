@@ -274,6 +274,7 @@ fn analyse_tree(
         unit_lines,
         unit_files,
         items,
+        closed: Vec::new(),
         kinds: to_strings(kind::ALL),
         markers: to_strings(marker::ALL),
         tags,

@@ -250,7 +250,22 @@ A rule over a package of a monorepo is a rule over its files: `anyOf("packages/u
 The checks of [a rule that cannot fail](rust.md#a-rule-that-cannot-fail-is-an-error) are the same.
 A file pattern that matches no file is an error, also inside a list and as an exception. A
 target file that the project does not have is an error, and so is an export that the file
-does not have. Packages cannot be checked for existence.
+does not have.
+
+Outside the project, a target is an error where the load knows all that exists:
+
+- **An export that a package does not have,** such as `pkg("zod").export("objekt")`, when a
+  file of the project imports the package and the compiler lists its exports. The compiler
+  does not list them for a package without types, for types with `export =`, as many
+  CommonJS packages have, and for `declare module "m";`. A name that the code imports is
+  never an error, also when the types do not have it.
+- **A module that Node does not have,** such as `pkg("node:child_proces")`. The modules are
+  those of the Node that runs the test.
+
+The name of a package is not checked: `pkg("momnet")` passes, because a rule may forbid a
+package that the project does not have. A subpath (`pkg("lodash/fq")`) and a list of packages
+(`pkg("@aws-sdk/*").export("gone")`) are not checked either. To keep a target that is an
+error, for example a module of a newer Node, name it in `unverified(..)`.
 
 ## Allow-lists, cycles, workspaces and baselines in TypeScript
 
@@ -284,7 +299,9 @@ rule("the ui does not import the database")
   that declares the name is.
 - **Cycles.** An edge is an import of a file of the project, in any kind: also
   `export .. from`, `require` and `import()`. A cycle that exists through type imports only
-  does no harm at run time; `ignoringTypeImports()` leaves those edges out. An import through
+  does no harm at run time; `ignoringTypeImports()` leaves those edges out. In the same way,
+  `ignoringKinds("dynamic-import")` leaves out each `import()`, which loads its file when
+  the code runs and not when the file is read. An import through
   a barrel file gives two edges: one to the barrel, and one to the file that declares the
   name, also when the rule does not select the barrel.
 - **Workspaces.** Either pass the tsconfig files explicitly to `loadProject` with `root`:
@@ -419,6 +436,23 @@ rule("the handlers do not use the database")
   .check(app);
 ```
 
+Such a rule can allow a use in one item of a file and forbid it in the others. In a route
+file, `Route` holds the loader, and each component is an item of its own:
+
+```ts
+// export const Route = createFileRoute("/orders")({ loader: () => callOperation(..), component: Page });
+// function Page() { .. }
+rule("a route calls an operation in its loader only")
+  .items(anyOf("src/routes/**"))
+  .exceptNamed("Route")
+  .mustNotImport(anyOf("src/operations/call.ts#callOperation"))
+  .check(app);
+```
+
+- **A rule sees the item at the top level of the file, not the place inside it.** The rule
+  above allows all the code of `Route`: the loader, and also a component that is written
+  inside the object. A function that the loader calls is an item of its own, and a use in
+  it is reported.
 - With `resolveUses`, each use of an imported name is an import of the kind of its
   `import` statement, at the place of the use: `query(sql)` after `import { query } from
   "./db"` is an import of `src/db.ts#query`. Every reference then says which item of the

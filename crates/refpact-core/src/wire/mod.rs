@@ -938,7 +938,8 @@ mod tests {
     }
 
     const FACTS: &str = r#"{"separator": "/", "units": [["src", "a.ts"], ["src", "b.ts"]],
-        "items": [["src", "b.ts", "@x"]], "kinds": ["import"], "markers": ["eval"],
+        "items": [["src", "b.ts", "@x"], ["npm:lib", "@y"]], "closed": [["npm:lib", "@*"]],
+        "kinds": ["import"], "markers": ["eval"],
         "tags": ["test"], "attachedPrefixes": ["@"], "hiddenPrefixes": ["npm:"], "facts": [
         {"unit": ["src", "a.ts"], "file": "src/a.ts", "line": 2, "column": 3, "tags": [],
          "note": "via barrel", "what": {"type": "reference", "target": ["src", "b.ts", "@x"],
@@ -1068,6 +1069,19 @@ mod tests {
             ),
         );
         assert_eq!(printed.to_text(), r#"{"text":"lib/fp@map"}"#);
+        // A target that names nothing is an error, also below a closed pattern. The error
+        // prints the pattern in the path format of the facts, as the rule was written.
+        let invalid = call(
+            &mut session,
+            r#"{"op": "evaluate", "handle": 1, "rule": {"name": "r",
+                "subjects": {"include": {"type": "all"}},
+                "constraint": {"type": "must-not-use", "targets": {"anyOf": [["src", "b.ts", "@gone"],
+                    ["npm:lib", "@y"], ["npm:lib", "@gone"], ["npm:other", "@gone"]]}}}}"#,
+        );
+        assert_eq!(
+            invalid.to_text(),
+            r#"{"ok":false,"errors":[{"code":"pattern-matches-nothing","role":"target","value":"src/b.ts@gone"},{"code":"pattern-matches-nothing","role":"target","value":"lib@gone"}]}"#
+        );
         let format_of = |session: &mut Session, file: &str| {
             let request = format!(r#"{{"op": "diagram-format", "file": "{file}"}}"#);
             call(session, &request).to_text()

@@ -57,6 +57,9 @@ is, how a path is written, and which kinds of reference exist. The core needs:
   them, so a new property needs no change of the core.
 - **Items.** The paths of the named things inside units, so that a pattern that names an item
   is known to exist.
+- **Closed patterns** (optional). Patterns of paths outside the units for which the items
+  hold every path that they match, such as all exports of one package. A target that such a
+  pattern covers is then checked for existence too (SPEC section 5.1).
 - **Vocabulary.** All kinds, markers and tags that the front end can produce, also those that
   the project does not use. The core checks every rule against these lists, so a typo in a
   rule is an error and not a rule that cannot fail.

@@ -10,8 +10,14 @@ export interface FactSet {
   readonly separator: string;
   /** Paths of all units. Rust: modules. TypeScript: files. */
   readonly units: readonly Path[];
-  /** Paths of all known named things inside units. */
+  /** Paths of all known named things inside units, and of the named things that `closed` covers. */
   readonly items: readonly Path[];
+  /**
+   * Patterns of paths outside the units for which `items` holds every path that they match:
+   * all modules of Node by name, or all exports of one package. A target that such a pattern
+   * covers is checked for existence. Default: none.
+   */
+  readonly closed?: readonly RawPattern[];
   /** The number of lines of each unit, in the order of `units`. Absent or empty for front ends that do not count them. */
   readonly unitLines?: readonly number[];
   /**

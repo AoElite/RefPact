@@ -24,7 +24,7 @@ use refpact::core::{
 use serde_json::{json, Value};
 
 /// The number of cases the directory holds. A harness that runs fewer cases must fail.
-const EXPECTED_CASES: usize = 326;
+const EXPECTED_CASES: usize = 329;
 
 /// The case files in the order of their names: the file name and the content.
 fn case_files() -> Vec<(String, Value)> {
@@ -233,6 +233,7 @@ fn wire_facts(facts: &FactSet) -> Value {
     json!({
         "separator": facts.separator, "units": facts.units, "unitLines": facts.unit_lines, "unitFiles": facts.unit_files,
         "items": facts.items,
+        "closed": facts.closed,
         "kinds": facts.kinds, "markers": facts.markers, "tags": facts.tags,
         "facts": facts.facts.iter().map(fact).collect::<Vec<_>>(),
         "declarations": facts.declarations.iter().map(declaration).collect::<Vec<_>>(),
@@ -419,6 +420,7 @@ fn fact_set(json: &Value, separator: &str) -> FactSet {
         },
         unit_files: strings(&json["unit_files"]),
         items: paths(&json["items"], separator),
+        closed: paths(&json["closed"], separator),
         kinds: strings(&json["kinds"]),
         markers: strings(&json["markers"]),
         tags: strings(&json["tags"]),
@@ -1174,6 +1176,14 @@ fn case_reference() -> String {
             "Paths are printed with the separator `{separator}`.\n\n"
         ));
         text.push_str(&facts_table(&facts, separator));
+        if !facts.closed.is_empty() {
+            let closed: Vec<String> = facts
+                .closed
+                .iter()
+                .map(|pattern| format!("`{}`", join(pattern, separator)))
+                .collect();
+            text.push_str(&format!("\nClosed patterns: {}.\n", closed.join(", ")));
+        }
         text.push_str(&lines_table(&facts, separator));
         text.push_str(&files_table(&facts, separator));
         text.push_str(&declarations_table(&facts, separator));

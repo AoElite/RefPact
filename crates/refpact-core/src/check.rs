@@ -35,14 +35,14 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::checks::{
-    error, invalid_pattern, unit_list, unknown_values, use_targets, verified_targets,
+    error, invalid_pattern, pattern_text, unit_list, unknown_values, use_targets, verified_targets,
 };
 use crate::error::{ErrorCode, Role, RuleError};
 use crate::filters::Filters;
 use crate::graph::{self, Edge, Graph, Slices};
 use crate::index::{FastMap, Index, NumberSet};
 use crate::model::{Declaration, Fact, FactSet, RawPattern, Reference, Targets, What};
-use crate::pattern::{join, Path, Pattern};
+use crate::pattern::{Path, Pattern};
 use crate::violation::{Detail, Violation};
 
 /// What a constraint demands: the arguments of a check, read before the evaluation.
@@ -218,16 +218,13 @@ impl<'a> Setup<'a> {
     /// not valid or that no start of the path of a unit matches.
     pub fn slices(&mut self, patterns: &[RawPattern]) -> Slices {
         let facts = self.facts;
-        let separator = facts.separator.as_str();
         if patterns.is_empty() {
             self.error(ErrorCode::EmptyList, Some(Role::Slice), None);
         }
         let mut valid = Vec::new();
         for raw in patterns {
             match Pattern::new(raw) {
-                None => self
-                    .errors
-                    .push(invalid_pattern(raw, Role::Slice, separator)),
+                None => self.errors.push(invalid_pattern(raw, Role::Slice, facts)),
                 Some(pattern) => {
                     let single = std::slice::from_ref(&pattern);
                     if !facts
@@ -238,7 +235,7 @@ impl<'a> Setup<'a> {
                         self.error(
                             ErrorCode::PatternMatchesNothing,
                             Some(Role::Slice),
-                            Some(join(raw, separator)),
+                            Some(pattern_text(raw, facts)),
                         );
                     }
                     valid.push(pattern);
@@ -393,9 +390,7 @@ impl<'a> Setup<'a> {
         let mut valid = Vec::new();
         for raw in paths {
             match Pattern::new(raw) {
-                None => self
-                    .errors
-                    .push(invalid_pattern(raw, role, &facts.separator)),
+                None => self.errors.push(invalid_pattern(raw, role, facts)),
                 Some(pattern) => {
                     let found = facts.declarations.iter().any(|declaration| {
                         declaration.relations.iter().any(|tie| {
@@ -406,7 +401,7 @@ impl<'a> Setup<'a> {
                         self.error(
                             ErrorCode::PatternMatchesNothing,
                             Some(role),
-                            Some(join(raw, &facts.separator)),
+                            Some(pattern_text(raw, facts)),
                         );
                     }
                     valid.push(pattern);

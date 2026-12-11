@@ -184,7 +184,9 @@ intersection. `must_not_use(any_of([a, b]))` reports everything that
 `must_not_use(any_of([a]))` reports.
 
 Targets in other crates (`std::fs`, `rand::thread_rng`) cannot be checked for existence,
-because the library does not read crates outside the [workspace](#workspaces). An item that a
+because the library does not read crates outside the [workspace](#workspaces). (In
+TypeScript the compiler lists the exports of a package, so an export that a package does not
+have [is an error](typescript.md#rule-vocabulary).) An item that a
 macro makes from its arguments is known with [`resolving_members()`](#method-calls-and-fields). For another name inside your
 crate that the source does not show, such as an item that a derive generates, use
 `unverified([..])`.
