@@ -244,6 +244,9 @@ pub fn render_error(error: &RuleError) -> String {
         ErrorCode::InvalidFacts => {
             format!("the fact set is invalid: {role} `{value}` is not declared")
         }
+        ErrorCode::EmptyName if error.role == Some(Role::Slice) => {
+            "a named slice has no name".to_owned()
+        }
         ErrorCode::EmptyName => "the rule has no name".to_owned(),
         ErrorCode::EmptyList => format!("the {role} list is empty"),
         ErrorCode::InvalidPattern => format!("{role} `{value}` is not a valid pattern"),

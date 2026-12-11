@@ -3,7 +3,7 @@
 use crate::check::{Checker, NoReferences, Scope, Seen, Setup};
 use crate::cycles;
 use crate::error::{ErrorCode, Role};
-use crate::model::{RawPattern, Targets};
+use crate::model::{RawPattern, Slice, Targets};
 use crate::pattern::{Path, Pattern};
 use crate::violation::{Detail, Violation};
 
@@ -78,10 +78,7 @@ pub(crate) fn not_contain<'c>(markers: &'c [String], setup: &mut Setup) -> Box<d
 }
 
 /// SPEC 4.6: no reference may lead from one slice to another slice.
-pub(crate) fn independent<'c>(
-    slices: &'c [RawPattern],
-    setup: &mut Setup,
-) -> Box<dyn Checker + 'c> {
+pub(crate) fn independent<'c>(slices: &'c [Slice], setup: &mut Setup) -> Box<dyn Checker + 'c> {
     let slices = setup.slices(slices);
     cycles::at_least_two_nodes(Some(&slices), setup);
     Box::new(move |scope: &Scope<'_>| -> Vec<Violation> {
@@ -135,7 +132,7 @@ pub(crate) fn only_used_by<'c>(
 /// entry unit (such as a barrel file or re-exporting module) are allowed even when their
 /// resolved alias points to an internal unit of that slice.
 pub(crate) fn only_entered_through<'c>(
-    slices: &'c [RawPattern],
+    slices: &'c [Slice],
     entries: &'c [RawPattern],
     setup: &mut Setup,
 ) -> Box<dyn Checker + 'c> {

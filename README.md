@@ -112,6 +112,7 @@ The report shows that refpact follows a name through a barrel file to the file t
 | Where items live, how they are named, what they implement, extend, derive, or exclude | `items(..)` (incl. `except_named`, `without_modifier`, `not_implementing`, `must_have_visibility`) | `items(..)` (incl. `exceptNamed`, `withoutModifier`, `notImplementing`, `mustHaveVisibility`) |
 | Items reachable from public package entry points | `items(..).exported()`, `must_be_exported` | `items(..).exported()`, `mustBeExported` |
 | Features do not use each other, or are entered only through public entry points | `must_be_independent_between`, `must_only_be_entered_through` | `mustBeIndependentBetween`, `mustOnlyBeEnteredThrough` |
+| A part of the code that is in several directories, as one slice with a name | `slice(..)`, `and_slice(..)` | `slice(..)`, `andSlice(..)` |
 | No dependency cycles | `must_be_acyclic` | `mustBeAcyclic` |
 | No chain of dependencies leads to a path | `must_not_reach` | `mustNotReach` |
 | No unused code | `must_be_used` | `mustBeImported` |
@@ -126,7 +127,9 @@ The report shows that refpact follows a name through a barrel file to the file t
 | One target or one set of features, or all `cfg` branches at once | `target`, `features`, `except_under_cfg` | |
 | A package does not depend on another, directly or through other packages | `reading_dependencies` | `readDependencies` |
 | The version and the licence of each package, and two versions of one package | a [rule of your own](docs/rust.md#versions-and-licences), with `reading_properties` | a [rule of your own](docs/typescript.md#versions-and-licences-in-typescript), with `readingProperties` |
-| Metrics: how many modules use a module, and its instability | a [rule of your own](docs/rust.md#metrics-in-a-check) | a [rule of your own](docs/typescript.md#metrics-in-a-check) |
+| Metrics: how many modules use a module, and its instability, also between slices | a [rule of your own](docs/rust.md#metrics-in-a-check) | a [rule of your own](docs/typescript.md#metrics-in-a-check) |
+| Each module has its counterpart, such as a test beside each file | a [rule of your own](docs/rust.md#modules-that-belong-together) | a [rule of your own](docs/typescript.md#files-that-belong-together) |
+| Keep the result of the slow analysis between runs | the index of `resolving_members`, in `target` | `cache` |
 | Specifiers that the code computes: `` import(`./locales/${name}.ts`) `` | | candidates, and `mustNotContain("computed-import")` |
 | `.svelte`, `.vue` and `.astro` files | | `components` |
 | Stylesheets and CSS Modules (`.css`, `.scss`, `.less`, `<style>` blocks) | | `styles` |

@@ -75,6 +75,7 @@ function open(ts: Compiler, configFile: string, files: ComponentFiles | undefine
       .getSourceFiles()
       .filter((file) => !program.isSourceFileDefaultLibrary(file) && !program.isSourceFileFromExternalLibrary(file))
       .map((file) => file.fileName),
+    allFiles: program.getSourceFiles().map((file) => file.fileName),
     sourceFile: (file) => program.getSourceFile(file) as unknown as SourceFile | undefined,
     // The program holds its syntax trees for as long as it lives.
     forgetSourceFiles() {},

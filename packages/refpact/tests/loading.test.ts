@@ -1,11 +1,12 @@
 // Loading: imports that the compiler does not resolve, and reading tsconfig files.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { scratchDirectory } from "./scratch.ts";
 
 import { all, anyOf, compilerVersion, layers, loadProject, loadProjectFromMemory, loadWorkspace, onionArchitecture, pkg, rule, TAG_TEST, TAG_USE_CLIENT, TAG_USE_SERVER, unverified } from "../src/index.ts";
-import { parseJsonWithComments } from "../src/frontend/project.ts";
+import { loadHere, parseJsonWithComments } from "../src/frontend/project.ts";
+import { loadInNode } from "../src/frontend/node.ts";
 import { checks } from "../src/frontend/checks.ts";
 
 // The cross-checks are on in this file: each short way of the front end is compared with the
@@ -355,6 +356,100 @@ it("loadProjectFromMemory, loadWorkspace, and testFiles with exceptInTestCode", 
     expect(loaded.files).toEqual(["packages/core/src/index.ts", "packages/web/src/index.ts"]);
     rule("core does not import web").files(anyOf("packages/core/**")).mustNotImport(anyOf("packages/web/**")).check(loaded);
   }
+});
+
+it("cache: the facts of a load are kept, and made again when what the load read changes", () => {
+  // The project is one directory of a larger one, as a package of a monorepo is.
+  const root = path.join(scratchDirectory("refpact-cache-"), "app");
+  const put = (file: string, text: string): void => {
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    writeFileSync(path.join(root, file), text);
+  };
+  put("tsconfig.json", JSON.stringify({ extends: "./base.json", include: ["src"] }));
+  put("base.json", JSON.stringify({ compilerOptions: { module: "preserve", noEmit: true, types: [] } }));
+  put("src/a.ts", 'import { b } from "./b";\nimport { thing } from "pkg";\nimport { raw } from "bare";\nexport const a = [b, thing, raw];\n');
+  put("src/b.ts", "export const b = 1;\n");
+  put("node_modules/pkg/package.json", JSON.stringify({ name: "pkg", version: "1.0.0", types: "index.d.ts" }));
+  put("node_modules/pkg/index.d.ts", "export declare const thing: number;\n");
+  put("node_modules/pkg/alt.d.ts", "export declare const thing: string;\n");
+  put("node_modules/bare/index.d.ts", "export declare const raw: number;\n");
+  put("node_modules/bare/alt.d.ts", "export declare const raw: number;\nexport declare const alt: string;\n");
+  put(".git/HEAD", "ref: refs/heads/main\n");
+  // The directory of the kept facts is below the root: what it holds does not count.
+  const cache = path.join(root, "kept");
+  const load = (options: Parameters<typeof loadProject>[1] = {}): ReturnType<typeof loadProject> => loadProject(root, { cache, ...options });
+  // A kept project is told from a loaded one by a mark that the test writes into each file.
+  const mark = (directory = cache): void => {
+    for (const name of readdirSync(directory)) {
+      const file = path.join(directory, name);
+      const [header, value] = readFileSync(file, "utf8").split("\n") as [string, string];
+      writeFileSync(file, `${header}\n${JSON.stringify({ ...(JSON.parse(value) as object), clientFiles: ["kept"] })}`);
+    }
+  };
+  const isKept = (options?: Parameters<typeof loadProject>[1]): boolean => load(options).clientFiles.includes("kept");
+  /** The change makes the facts again, and they are then kept until the next change. */
+  const madeAgainBy = (change: () => void): ReturnType<typeof loadProject> => {
+    change();
+    const loaded = load();
+    expect(loaded.clientFiles).toEqual([]);
+    mark();
+    expect(isKept()).toBe(true);
+    return loaded;
+  };
+
+  const first = madeAgainBy(() => {});
+  expect(readdirSync(cache)).toHaveLength(1);
+  // The kept facts are those of the load: a rule gives the same report.
+  const noB = rule("a does not import b").files(anyOf("src/a.ts")).mustNotImport(anyOf("src/b.ts"));
+  expect(noB.verify(load())?.message).toBe(noB.verify(first)?.message);
+  expect(noB.verify(first)?.type).toBe("violated");
+
+  // The text of a file of the program, and a file that is added.
+  expect(noB.verify(madeAgainBy(() => put("src/a.ts", 'import { thing } from "pkg";\nimport { raw } from "bare";\nexport const a = [thing, raw];\n')))).toBeUndefined();
+  expect(madeAgainBy(() => put("src/new.ts", "export const fresh = 1;\n")).files).toContain("src/new.ts");
+  // A file that the load does not read counts by its name, not by its text, and what is
+  // in `.git` does not count.
+  madeAgainBy(() => put("notes.txt", "one"));
+  put("notes.txt", "two");
+  put(".git/index", "x");
+  expect(isKept()).toBe(true);
+  // A tsconfig file that another extends, the declaration file of a package, a package
+  // manifest that switches between existing declaration files (or is newly added to a package),
+  // a package that is added, and a lockfile.
+  madeAgainBy(() => put("base.json", JSON.stringify({ compilerOptions: { module: "preserve", noEmit: true, types: [], strict: true } })));
+  madeAgainBy(() => put("node_modules/pkg/index.d.ts", "export declare const thing: string;\n"));
+  madeAgainBy(() => put("node_modules/pkg/package.json", JSON.stringify({ name: "pkg", version: "1.0.0", types: "alt.d.ts" })));
+  const withBareManifest = madeAgainBy(() => put("node_modules/bare/package.json", JSON.stringify({ name: "bare", version: "1.0.0", types: "alt.d.ts" })));
+  expect(rule("bare alt").files(all()).mustNotImport(anyOf(pkg("bare").export("alt"))).verify(withBareManifest)).toBeUndefined();
+  madeAgainBy(() => put("node_modules/added/package.json", JSON.stringify({ name: "added", version: "1.0.0" })));
+  madeAgainBy(() => put("node_modules/@scope/one/package.json", JSON.stringify({ name: "@scope/one", version: "1.0.0" })));
+  madeAgainBy(() => put("node_modules/@scope/two/package.json", JSON.stringify({ name: "@scope/two", version: "1.0.0" })));
+  madeAgainBy(() => put("package-lock.json", "{}"));
+  madeAgainBy(() => put("package-lock.json", '{ "lockfileVersion": 3 }'));
+  // A package and a lockfile of the directory above, where an import also finds packages.
+  madeAgainBy(() => put("../node_modules/hoisted/package.json", JSON.stringify({ name: "hoisted", version: "1.0.0" })));
+  madeAgainBy(() => put("../node_modules/hoisted-too/package.json", JSON.stringify({ name: "hoisted-too", version: "1.0.0" })));
+  madeAgainBy(() => put("../pnpm-lock.yaml", "lockfileVersion: 9\n"));
+  // Other options are another load, with its own file.
+  expect(isKept({ resolveUses: true })).toBe(false);
+  expect(readdirSync(cache)).toHaveLength(2);
+  expect(isKept()).toBe(true);
+  // A project from memory is in a new directory each time, so nothing of it is kept.
+  loadProjectFromMemory({ "src/a.ts": "export const a = 1;\n" }, { cache });
+  expect(readdirSync(cache)).toHaveLength(2);
+
+  // `true` keeps the facts in `node_modules/.cache/refpact` of the root.
+  const standard = path.join(root, "node_modules", ".cache", "refpact");
+  expect(existsSync(standard)).toBe(false);
+  expect(loadProject(root, { cache: true }).files).toEqual(["src/a.ts", "src/b.ts", "src/new.ts"]);
+  mark(standard);
+  expect(loadProject(root, { cache: true }).clientFiles).toEqual(["kept"]);
+
+  // A load in a process of Node, which a runtime without the handle of the compiler uses,
+  // gives the same project and the same error.
+  expect(loadInNode({ inputs: [root], options: {} })).toEqual(JSON.parse(JSON.stringify(loadHere([root], {}))));
+  expect(() => loadInNode({ inputs: [path.join(root, "nothing")], options: {} })).toThrow(`${path.join(root, "nothing")} does not exist`);
+  expect(() => loadInNode({ inputs: [root], options: {} }, "refpact-no-such-node")).toThrow("TypeScript 7 gives its compiler to Node only");
 });
 
 it("styles: true tracks CSS/SCSS/module boundaries and stylesheet imports", () => {

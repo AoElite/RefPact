@@ -161,8 +161,11 @@ export type GraphResult =
   | {
       /** The rule can be evaluated. */
       readonly ok: true;
-      /** The unit of each node, by position in the fact set. Absent for the unit graph, where a node is its unit. */
-      readonly nodes?: readonly number[];
+      /**
+       * The unit of each node, by position in the fact set, or for a graph with slices the
+       * path of each node. Absent for the unit graph, where a node is its unit.
+       */
+      readonly nodes?: readonly number[] | readonly Path[];
       /** For each node: its edges, each as `[to, fact, path]`, with the place of the path in `[target, ...aliases]`. */
       readonly edges: readonly (readonly (readonly [number, number, number])[])[];
     }

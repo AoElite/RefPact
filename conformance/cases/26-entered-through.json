@@ -81,6 +81,7 @@
       "expect": {
         "errors": [{"code": "no-subjects"}]
       }
-    }
+    },
+    {"name": "the parts of a named slice may use the internal units of each other", "rule": {"name": "r", "subjects": {"any_of": ["features/**"]}, "must_only_be_entered_through": {"slices": [{"name": "shop", "patterns": ["features/cart", "features/pay"]}], "entries": ["features/*/index.ts"]}}, "expect": {"violations": [{"unit": "app/main.ts", "line": 2, "target": "features/cart/internal/calc.ts/#secret"}]}}
   ]
 }

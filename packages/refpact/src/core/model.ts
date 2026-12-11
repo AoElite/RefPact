@@ -244,17 +244,17 @@ export type Constraint =
   | {
       readonly type: "must-be-acyclic";
       /** Without `slices`, each unit is a node. An empty list is an error. */
-      readonly slices?: readonly RawPattern[];
+      readonly slices?: readonly Slice[];
     }
   | {
       readonly type: "must-be-independent";
-      /** The patterns of the slices. An empty list is an error. */
-      readonly slices: readonly RawPattern[];
+      /** The slices. An empty list is an error. */
+      readonly slices: readonly Slice[];
     }
   | {
       readonly type: "must-only-be-entered-through";
-      /** The patterns of the slices. An empty list is an error. */
-      readonly slices: readonly RawPattern[];
+      /** The slices. An empty list is an error. */
+      readonly slices: readonly Slice[];
       /** The patterns of the entry units of the slices, which match units exactly. An empty list is an error. */
       readonly entries: readonly RawPattern[];
     }
@@ -299,7 +299,23 @@ export interface CustomConstraint {
   readonly targets?: readonly Targets[];
   /** Lists of unit patterns. For each list, `select` answers the units that it matches exactly. */
   readonly units?: readonly (readonly RawPattern[])[];
+  /** Lists of slices. `select` checks them, and `graph` gives the graph of one of them. */
+  readonly slices?: readonly (readonly Slice[])[];
 }
+
+/**
+ * One entry of the slices of a rule (SPEC 4.5): a slice pattern, where each start of a path
+ * that it matches is a slice of its own, or a named slice, where all that its patterns match
+ * is one slice with the name as its path.
+ */
+export type Slice =
+  | RawPattern
+  | {
+      /** The name of the slice. An empty name is an error. */
+      readonly name: string;
+      /** The slice patterns of the parts. An empty list is an error. */
+      readonly patterns: readonly RawPattern[];
+    };
 
 /** A rule about declarations (SPEC 4.12): filters, which all must hold, and a demand. */
 export interface Items {

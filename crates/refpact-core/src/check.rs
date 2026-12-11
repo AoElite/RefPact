@@ -39,9 +39,9 @@ use crate::checks::{
 };
 use crate::error::{ErrorCode, Role, RuleError};
 use crate::filters::Filters;
-use crate::graph::{self, Edge, Graph, Slices};
+use crate::graph::{self, Edge, Graph, SliceEntry, Slices};
 use crate::index::{FastMap, Index, NumberSet};
-use crate::model::{Declaration, Fact, FactSet, RawPattern, Reference, Targets, What};
+use crate::model::{Declaration, Fact, FactSet, RawPattern, Reference, Slice, Targets, What};
 use crate::pattern::{Path, Pattern};
 use crate::violation::{Detail, Violation};
 
@@ -214,23 +214,49 @@ impl<'a> Setup<'a> {
         verified_targets(patterns, role, self.facts, self.errors)
     }
 
-    /// Slice patterns (SPEC 4.5): an empty list is an error, and so is a pattern that is
-    /// not valid or that no start of the path of a unit matches.
-    pub fn slices(&mut self, patterns: &[RawPattern]) -> Slices {
-        let facts = self.facts;
-        if patterns.is_empty() {
+    /// Slices (SPEC 4.5): an empty list is an error, and so is a slice pattern that is not
+    /// valid or that no start of the path of a unit matches. A named slice with no name or
+    /// with no pattern is an error too.
+    pub fn slices(&mut self, slices: &[Slice]) -> Slices {
+        if slices.is_empty() {
             self.error(ErrorCode::EmptyList, Some(Role::Slice), None);
         }
+        let entries = slices
+            .iter()
+            .map(|slice| match slice {
+                Slice::Pattern(raw) => SliceEntry {
+                    patterns: self.slice_patterns(std::slice::from_ref(raw)),
+                    path: None,
+                },
+                Slice::Named { name, patterns } => {
+                    if name.is_empty() {
+                        self.error(ErrorCode::EmptyName, Some(Role::Slice), None);
+                    }
+                    if patterns.is_empty() {
+                        self.error(ErrorCode::EmptyList, Some(Role::Slice), None);
+                    }
+                    SliceEntry {
+                        patterns: self.slice_patterns(patterns),
+                        path: Some(vec![name.clone()]),
+                    }
+                }
+            })
+            .collect();
+        Slices::new(entries)
+    }
+
+    /// The valid slice patterns of a list. Each pattern is checked on its own.
+    fn slice_patterns(&mut self, patterns: &[RawPattern]) -> Vec<Pattern> {
+        let facts = self.facts;
         let mut valid = Vec::new();
         for raw in patterns {
             match Pattern::new(raw) {
                 None => self.errors.push(invalid_pattern(raw, Role::Slice, facts)),
                 Some(pattern) => {
-                    let single = std::slice::from_ref(&pattern);
                     if !facts
                         .units
                         .iter()
-                        .any(|unit| graph::slice_of(unit, single).is_some())
+                        .any(|unit| graph::has_slice(unit, &pattern))
                     {
                         self.error(
                             ErrorCode::PatternMatchesNothing,
@@ -242,7 +268,7 @@ impl<'a> Setup<'a> {
                 }
             }
         }
-        Slices::new(valid)
+        valid
     }
 
     /// The paths of the nodes of [`Scope::subject_graph`]: the subjects, or their slices. A rule

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { scratchDirectory } from "./scratch.ts";
 
-import { all, allExcept, anyOf, ArchitectureError, baseline, layers, loadProject, onionArchitecture, pkg, rule, rules, RuleSet, unverified } from "../src/index.ts";
+import { all, allExcept, anyOf, ArchitectureError, baseline, layers, loadProject, onionArchitecture, pkg, rule, rules, RuleSet, slice, unverified } from "../src/index.ts";
 import type { CheckPatterns, Failure, ImportRule, ItemScope, ItemSelection, Scope, Violation } from "../src/index.ts";
 
 const directory = scratchDirectory("refpact-custom-");
@@ -401,4 +401,46 @@ it("the graph of a check gives the cycles and the chains of the built-in rules",
     expect(chains.length).toBeGreaterThan(10);
     expect(chains).toEqual(found(filter(rule("r").files(all()).mustNotReach(anyOf(pkg("node:fs")))), self));
   }
+  // With a list of slices, the graph of the selected files has the slices as its nodes, and
+  // gives the cycles of `mustBeAcyclicBetween`. A slice with a name is one node for all its
+  // parts, and the name is its path.
+  const lists = {
+    patterns: anyOf("src/*"),
+    mixed: anyOf("src/rules.ts").andSlice("rest", "src/*.ts", "src/core"),
+    named: slice("api", "src/rules.ts", "src/core").andSlice("rest", "src/*.ts", "src/frontend"),
+  };
+  const nodes: Record<string, string[]> = {};
+  for (const [name, slices] of Object.entries(lists)) {
+    const cycles: unknown[] = [];
+    rule("r")
+      .files(all())
+      .mustSatisfy(
+        (scope) => {
+          const graph = scope.subjectGraph("parts");
+          expect(scope.subjectGraph("parts")).toBe(graph);
+          expect(() => scope.subjectGraph("late")).toThrow("the check names no list of slices `late`");
+          nodes[name] = graph.nodes.map((node) => node.join("/")).sort();
+          cycles.push(...graph.tangles().map((tangle) => ({ unit: tangle.members[0], steps: tangle.cycle, size: tangle.members.length })));
+          // An edge leads from a slice to a slice, and an import inside a slice is no edge.
+          for (const node of graph.nodes) {
+            expect(graph.edgesOf(node).every((edge) => edge.to !== node && graph.nodes.includes(edge.to))).toBe(true);
+          }
+          return [];
+        },
+        { slices: { parts: slices } },
+      )
+      .check(self);
+    expect(cycles.length).toBeGreaterThan(0);
+    expect(cycles).toEqual(found(rule("r").files(all()).mustBeAcyclicBetween(slices), self));
+  }
+  expect(nodes["patterns"]).toContain("src/frontend");
+  expect(nodes["mixed"]).toEqual(["rest", "src/rules.ts"]);
+  expect(nodes["named"]).toEqual(["api", "rest"]);
+  // The slices of a check are checked as those of the built-in rules, also when the check
+  // does not ask for their graph.
+  const typo = rule("typo").files(all()).mustSatisfy(() => [], { slices: { parts: slice("", "src/nothing").andSlice("none") } }).verify(self);
+  expect(message(typo)).toBe(
+    ["rule `typo` cannot be checked:", "  a named slice has no name", "  slice pattern `src/nothing` matches nothing in the analysed code", "  the slice pattern list is empty"].join("\n"),
+  );
+  expect(message(rule("typo").files(all()).mustBeIndependentBetween(slice("one", "src/nothing")).verify(self))).toContain("slice pattern `src/nothing` matches nothing");
 });

@@ -101,8 +101,15 @@ rule `the user interface does not import the database` is violated in 1 place(s)
 ```
 
 A rule is a value and `check` only throws, so any test runner works. These were run:
-**Vitest 5.1.2** and **the test runner of Node** (`node --test`, Node 26.11), both on Linux,
-both in [`fixtures/ts/app`](../fixtures/ts/app). Jest, Bun, Deno, Windows and macOS were not run.
+**Vitest 5.1.2**, **the test runner of Node** (`node --test`, Node 26.11) and **the test
+runner of Bun** (`bun test`, Bun 1.4.4), all on Linux, all in
+[`fixtures/ts/app`](../fixtures/ts/app). Jest, Deno, Windows and macOS were not run.
+
+**Bun with TypeScript 7 needs Node on the `PATH`.** The client of the TypeScript 7 compiler
+reads the compiler process through a handle that Bun does not have. Under Bun, `loadProject`
+therefore starts `node` for the load and reads the facts that it gives; the rules run in Bun.
+Without `node`, the load is an error that says so. With TypeScript 5 or 6 the compiler runs
+in the process of Bun, and Node is not needed.
 
 `loadProject` starts the compiler once (about 0.1 s for a small project) and reads everything
 it needs. Call it once for each test file, not once for each test.
@@ -123,9 +130,40 @@ project. The rules are fast after that.
   program, are parsed once for the loads that have the same compiler options. A file of a
   package that changes is read again.
 
+- **Keep the facts between runs** with `loadProject("tsconfig.json", { cache: true })`. The
+  load writes its facts to `node_modules/.cache/refpact` below the root, and the next load
+  reads them when nothing that the load read has changed. A text instead of `true` names
+  another directory. It is not the default: see below what makes the facts again and what
+  does not.
+
 On a generated project of 10,000 files, `loadProject` takes about 15 seconds and about
 0.6 GB of memory with TypeScript 7, and one rule takes about 0.1 seconds. TypeScript 6 was
-not measured.
+not measured. On another generated project of 10,000 files, a load took 8.9 seconds, and
+0.7 seconds when its facts were kept.
+
+The kept facts are made again when one of these changes:
+
+- the text of a file that the load read: the files of the program, with the declaration
+  files and `package.json` manifests of the packages and of TypeScript, the tsconfig files
+  and those that they extend, the `package.json` files of the project, the component files
+  and the stylesheets;
+- the names of the files and directories below the root and below the directory of each
+  tsconfig file, outside `node_modules` and `.git`, so a file that is added is seen;
+- the names of the installed packages and the text of a lockfile, in those directories and
+  in the directories above them;
+- the options of the load, and the version of refpact, of TypeScript or of the runtime.
+
+To check this, a load with kept facts reads each of those files again, but the compiler
+does not run. A file that is added outside the root and outside the directories of the
+tsconfig files, when an import then leads to it (such as a new file of another package of a
+monorepo that `paths` points to), does not make the facts again; delete the cache directory
+after such a change.
+
+Each load with other options or other tsconfig files has its own file. A project of
+`loadProjectFromMemory` is not kept. Rust keeps the index of rust-analyzer in the same way,
+for a load with [`resolving_members`](rust.md#method-calls-and-fields); its load of the
+syntax is fast and keeps nothing. Do not share the directory between machines: the
+names of the files in it are made from absolute paths.
 
 ### JavaScript projects
 
@@ -170,6 +208,8 @@ rule(name)
   | .mustBeAcyclicBetween(SLICES)      the slices of files form no import cycle
   | .mustBeIndependentBetween(SLICES)  no slice imports another slice
   | .mustOnlyBeEnteredThrough(SLICES, ENTRIES)  external code enters slices via entries only
+                                       SLICES: anyOf(PATTERNS), slice(NAME, PATTERNS), or both
+                                       with .andSlice(NAME, PATTERNS)
   | .mustBeImported()                  another file imports each file
   | .mustNotReach(TARGETS)             no chain of imports leads to these
   | .mustBeReachableFrom(ROOTS)        a chain of imports leads from the roots to each file
@@ -356,6 +396,19 @@ rule("the ui does not reach the file system")
   `may_not_use` and
   `every_module_in_a_layer` in Rust. A restricted layer has the rule
   `<layers>: <layer> imports only the layers it may import`.
+- **Slices with a name.** `slice("billing", "src/invoices", "src/payments")` is one slice for
+  all that its patterns match, so a part of the code that is in several directories is one
+  slice. Reports and diagrams show the name. `.andSlice(..)` adds a slice, also to the
+  patterns of `anyOf(..)`: `anyOf("src/features/*").andSlice("platform", "src/db", "src/log")`
+  has one slice for each feature and one for the platform. It works as
+  [`slice`](rust.md#independent-slices) in Rust.
+
+  ```ts
+  rule("billing and the shop do not import each other")
+    .files(all())
+    .mustBeIndependentBetween(slice("billing", "src/invoices", "src/payments").andSlice("shop", "src/cart", "src/catalog"))
+    .check(app);
+  ```
 - **Exemptions.** `ignoringImport(anyOf("src/config.ts"), anyOf(pkg("node:fs")))` lets the
   imports of `node:fs` in `src/config.ts` pass, as
   [`ignoring_use`](rust.md#exemptions) does in Rust. An exemption that lets no import pass is
@@ -825,7 +878,7 @@ rule("a file imports at most ten files")
 | `subjects` | the files that the rule selects |
 | `imports` | the imports that the rule sees, of all files, in the order of the facts. Each has `fact`, `reference`, `file`, `subject` (whether the rule selects the file), `paths` and `owners`, the file of each path or `undefined` for a package. |
 | `markers`, `declarations` | the markers and the declarations of the selected files that the rule sees |
-| `fileGraph()`, `subjectGraph()` | the graph of all files, and the graph of the selected files only: `unit_graph()` and `subject_graph(None)` of a [Rust check](rust.md#graphs-in-a-check). `edgesOf(file)` are the files that a file imports, `incomingOf(file)` are the files that import it, `chain(from, isEnd)` is a shortest chain of imports to the nearest file that is an end, and `tangles()` are the groups of files that all reach each other, each with its `members` and a shortest `cycle`. The tangles of `subjectGraph()` are the cycles that `mustBeAcyclic` reports. A check in TypeScript has no graph of slices |
+| `fileGraph()`, `subjectGraph()`, `subjectGraph(name)` | the graph of all files, the graph of the selected files only, and the graph of their slices, for a [list of slices](#patterns-in-a-check) of the check: `unit_graph()`, `subject_graph(None)` and `subject_graph(Some(slices))` of a [Rust check](rust.md#graphs-in-a-check). `nodes` are the paths of the nodes: files, or slices. `edgesOf(node)` are the nodes that a node imports, `incomingOf(node)` are the nodes that import it, `chain(from, isEnd)` is a shortest chain of imports to the nearest node that is an end, and `tangles()` are the groups of nodes that all reach each other, each with its `members` and a shortest `cycle`. The tangles of `subjectGraph()` are the cycles that `mustBeAcyclic` reports, and those of `subjectGraph(name)` the cycles that `mustBeAcyclicBetween` reports |
 | `matched(name)` | the files that a list of file patterns of the check matches |
 | `violationAt(fact, message, key?)`, `violationOfItem(item, message, key?)`, `violationOfFile(file, message, key?)` | a violation at the place of a fact or of an item, or about a file as a whole |
 
@@ -866,6 +919,31 @@ rule("a file that many files import is stable")
   .check(app);
 ```
 
+For the metrics of larger parts, such as features or packages, take the graph of their
+slices. A node is then a slice, and an import inside a slice does not count.
+
+```ts
+rule("a feature imports at most three features")
+  .files(anyOf("src/features/**"))
+  .mustSatisfy(
+    (scope) => {
+      const graph = scope.subjectGraph("features");
+      return graph.nodes
+        .filter((feature) => graph.edgesOf(feature).length > 3)
+        .map((feature) => scope.violationOfFile(feature, `imports ${graph.edgesOf(feature).length} features`, "imports too many features"));
+    },
+    { slices: { features: anyOf("src/features/*") } },
+  )
+  .check(app);
+```
+
+```text
+rule `a feature imports at most three features` is violated in 1 place(s):
+  [a feature imports at most three features] src/features/cart imports 4 features
+```
+
+A slice is no file, so its violation has no place.
+
 ### Patterns in a check
 
 A function cannot match a pattern, so a check names the lists of patterns that it needs in
@@ -893,6 +971,38 @@ rule("the database is imported for its types only, outside the tests")
 - `files` are lists of file patterns, which match as the files of a rule do.
   `scope.matched(name)` gives the files of a list. They are the paths of `scope.subjects` and
   of the imports, so they compare with `===`.
+- `slices` are lists of slices, as in `mustBeAcyclicBetween`: `anyOf(..)`, `slice(..)` or
+  both. `scope.subjectGraph(name)` gives the graph of the slices of a list.
+
+### Files that belong together
+
+A check can demand that each file has its counterpart, such as a test beside it. The rule
+selects the files, a list of file patterns gives the counterparts, and the check looks for
+each name.
+
+```ts
+rule("each file of the domain has a test beside it")
+  .files(anyOf("src/domain/**").except("src/domain/**/*.test.ts"))
+  .mustSatisfy(
+    (scope) => {
+      const tests = new Set(scope.matched("tests").map((file) => file.join("/")));
+      return scope.subjects
+        .filter((file) => !tests.has(file.join("/").replace(/\.ts$/, ".test.ts")))
+        .map((file) => scope.violationOfFile(file, "has no test beside it"));
+    },
+    { files: { tests: anyOf("src/domain/**/*.test.ts") } },
+  )
+  .check(app);
+```
+
+```text
+rule `each file of the domain has a test beside it` is violated in 1 place(s):
+  src/domain/price.ts: [each file of the domain has a test beside it] src/domain/price.ts has no test beside it
+```
+
+The test files must be files of the project: the tsconfig file that is loaded includes
+them. When no file matches the list of tests, the rule is an error, as for every pattern.
+In Rust, see [modules that belong together](rust.md#modules-that-belong-together).
 
 ### Items in a check
 

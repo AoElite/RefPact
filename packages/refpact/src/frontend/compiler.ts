@@ -40,6 +40,8 @@ export interface CompilerProject {
   readonly options: Readonly<Record<string, unknown>>;
   /** Absolute names of the files of the program, without default libraries and external packages. */
   readonly ownFiles: readonly string[];
+  /** Absolute names of all files of the program: what the compiler read to answer. */
+  readonly allFiles: readonly string[];
   sourceFile(file: string): SourceFile | undefined;
   /**
    * Lets go of the syntax trees that `sourceFile` gave, so that their memory can be used
@@ -226,6 +228,12 @@ export const SyntaxKind = Object.fromEntries(
     return [name, value];
   }),
 ) as Readonly<Record<(typeof KIND_NAMES)[number], number>>;
+
+/**
+ * True when the compiler is the native one of TypeScript 7, which runs in a process of its
+ * own. Its client reads that process through a handle that only Node has.
+ */
+export const nativeCompiler: boolean = major === 7;
 
 /** Opens the given tsconfig files with the installed compiler. */
 export function openProjects(root: string, configFiles: readonly string[], files?: ComponentFiles): CompilerSession {

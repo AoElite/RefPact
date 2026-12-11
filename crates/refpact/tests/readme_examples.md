@@ -596,6 +596,28 @@ docs/rust.md, example 24:
 # #![allow(unused, dead_code)]
 # use refpact::*;
 # let app = Crate::load(env!("CARGO_MANIFEST_DIR")).unwrap();
+rule("each feature has a module api")
+    .modules(any_of(["crate::features::*"]))
+    .must_satisfy(|scope: &Scope<'_>| -> Vec<Violation> {
+        scope
+            .subjects()
+            .filter(|&unit| {
+                let mut api = scope.facts().units[unit].clone();
+                api.push("api".to_owned());
+                scope.unit(&api).is_none()
+            })
+            .map(|unit| scope.violation_of_unit(unit, Detail::custom("has no module `api`")))
+            .collect()
+    })
+    .check(&app);
+```
+
+docs/rust.md, example 25:
+
+```no_run
+# #![allow(unused, dead_code)]
+# use refpact::*;
+# let app = Crate::load(env!("CARGO_MANIFEST_DIR")).unwrap();
 /// Each part keeps away from the database.
 struct NoDatabase(&'static [&'static str]);
 
@@ -617,7 +639,7 @@ impl RuleSet for NoDatabase {
 NoDatabase(&["api", "domain"]).check(&app);
 ```
 
-docs/rust.md, example 25:
+docs/rust.md, example 26:
 
 ```no_run
 # #![allow(unused, dead_code)]
@@ -629,7 +651,29 @@ rule("no feature uses another feature")
     .check(&app);
 ```
 
-docs/rust.md, example 26:
+docs/rust.md, example 27:
+
+```no_run
+# #![allow(unused, dead_code)]
+# use refpact::*;
+# let app = Crate::load(env!("CARGO_MANIFEST_DIR")).unwrap();
+rule("billing and the shop do not use each other")
+    .modules(all())
+    .must_be_independent_between(
+        slice("billing", ["crate::invoices", "crate::payments"])
+            .and_slice("shop", ["crate::cart", "crate::catalog"]),
+    )
+    .check(&app);
+
+rule("the features and the platform form no cycle")
+    .modules(all())
+    .must_be_acyclic_between(
+        any_of(["crate::features::*"]).and_slice("platform", ["crate::db", "crate::log"]),
+    )
+    .check(&app);
+```
+
+docs/rust.md, example 28:
 
 ```no_run
 # #![allow(unused, dead_code)]
@@ -646,7 +690,7 @@ rule("every module is reachable from the crate root")
     .check(&app);
 ```
 
-docs/rust.md, example 27:
+docs/rust.md, example 29:
 
 ```no_run
 # #![allow(unused, dead_code)]
@@ -658,7 +702,7 @@ rule("the api does not reach the file system")
     .check(&app);
 ```
 
-docs/rust.md, example 28:
+docs/rust.md, example 30:
 
 ```no_run
 # #![allow(unused, dead_code)]
@@ -677,7 +721,7 @@ rule("no function is longer than 60 lines")
     .check(&app);
 ```
 
-docs/rust.md, example 29:
+docs/rust.md, example 31:
 
 ```no_run
 # #![allow(unused, dead_code)]
@@ -700,7 +744,7 @@ rule("the api does not change the total of an order")
     .check(&app);
 ```
 
-docs/rust.md, example 30:
+docs/rust.md, example 32:
 
 ```no_run
 # #![allow(unused, dead_code)]
@@ -719,7 +763,7 @@ rule("the crates form no cycle")
     .check(&shop);
 ```
 
-docs/rust.md, example 31:
+docs/rust.md, example 33:
 
 ```no_run
 # #![allow(unused, dead_code)]
@@ -733,7 +777,7 @@ rule("the command line does not use the database")
     .check(&app);
 ```
 
-docs/rust.md, example 32:
+docs/rust.md, example 34:
 
 ```no_run
 # #![allow(unused, dead_code)]
@@ -751,7 +795,7 @@ rule("the domain is built without a database")
     .check(&shop);
 ```
 
-docs/rust.md, example 33:
+docs/rust.md, example 35:
 
 ```no_run
 # #![allow(unused, dead_code)]
@@ -786,7 +830,7 @@ rule("every package has a licence that we accept")
     .check(&shop);
 ```
 
-docs/rust.md, example 34:
+docs/rust.md, example 36:
 
 ```no_run
 # #![allow(unused, dead_code)]
@@ -827,7 +871,7 @@ rule("a build has one version of each package")
     .check(&shop);
 ```
 
-docs/rust.md, example 35:
+docs/rust.md, example 37:
 
 ```no_run
 # #![allow(unused, dead_code)]
@@ -841,7 +885,7 @@ rule("the domain does not use storage")
     .check_with_baseline(&app, &baseline);
 ```
 
-docs/rust.md, example 36:
+docs/rust.md, example 38:
 
 ```no_run
 # #![allow(unused, dead_code)]
@@ -854,7 +898,7 @@ rule("files are opened in the platform layer only")
     .check(&app);
 ```
 
-docs/rust.md, example 37:
+docs/rust.md, example 39:
 
 ```no_run
 # #![allow(unused, dead_code)]
@@ -871,7 +915,7 @@ rule("the model reads no file")
     .check(&app);
 ```
 
-docs/rust.md, example 38:
+docs/rust.md, example 40:
 
 ```no_run
 # #![allow(unused, dead_code)]
@@ -884,7 +928,7 @@ rule("only the Windows code opens files")
     .check(&app);
 ```
 
-docs/rust.md, example 39:
+docs/rust.md, example 41:
 
 ```no_run
 # #![allow(unused, dead_code)]

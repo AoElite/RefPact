@@ -221,7 +221,8 @@ function wrap(client: Client, root: string, configFile: string, { program, check
   }
   // Skip files outside `root` (such as default libraries and hoisted `node_modules`) before
   // asking the compiler process for each file's metadata.
-  const ownFiles = program.getSourceFileNames().filter((file) => {
+  const allFiles = program.getSourceFileNames();
+  const ownFiles = allFiles.filter((file) => {
     const relative = path.relative(root, file);
     if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
       return false;
@@ -241,6 +242,7 @@ function wrap(client: Client, root: string, configFile: string, { program, check
     configFile,
     options: options as Readonly<Record<string, unknown>>,
     ownFiles,
+    allFiles,
     sourceFile: (file) => program.getSourceFile(file) as unknown as SourceFile | undefined,
     forgetSourceFiles: forget,
     symbolsAt: (nodes) => (nodes.length === 0 ? [] : checker.getSymbolAtLocation(nodes as readonly unknown[] as readonly NativeNode[])),

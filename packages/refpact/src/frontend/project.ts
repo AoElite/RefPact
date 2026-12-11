@@ -1,6 +1,6 @@
 /** Loads TypeScript projects through the compiler and turns their imports into facts. */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { isBuiltin } from "node:module";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire, isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -8,10 +8,13 @@ import type { Declaration, Fact, FactSet, Path, Relation } from "../core/index.t
 import { checks } from "./checks.ts";
 import { COMPONENT_EXTENSIONS, componentFiles, componentOf } from "./components.ts";
 import type { ComponentExtension } from "./components.ts";
-import { compilerVersion, openProjects, SyntaxKind } from "./compiler.ts";
+import { kept } from "./cache.ts";
+import { compilerVersion, nativeCompiler, openProjects, SyntaxKind } from "./compiler.ts";
 import type { CompilerProject, Node, SourceFile, TsSymbol } from "./compiler.ts";
 import { DEPENDENCY_KINDS, dependencyFacts, PACKAGE_ITEM_KIND, PACKAGE_PROPERTIES } from "./dependencies.ts";
+import { existsSync, noting, readdirSync, readFileSync, statSync } from "./disk.ts";
 import { collectDeclarations, ITEM_KINDS, MEMBER_KINDS, MODIFIERS, RELATIONS, VISIBILITIES } from "./declarations.ts";
+import { loadInNode } from "./node.ts";
 import { collectAccesses, collectGlobalUses, collectMarkers, collectMemberUses, collectModuleUses, collectNameSites, GLOBAL_KIND, KINDS, MARKERS, MEMBER_KIND } from "./imports.ts";
 import type { Kind, ModuleUse } from "./imports.ts";
 import { ATTACHED_PREFIXES, exportSegment, globalSegment, HIDDEN_PREFIXES, nodeSegment, packageSegment } from "./paths.ts";
@@ -159,6 +162,24 @@ export interface LoadOptions {
    * Default: `false` (no directive tags are emitted).
    */
   readonly directives?: boolean;
+  /**
+   * Keeps the facts of the load in a file, and uses them again in the next load when nothing
+   * that the load read has changed. `true` keeps them in `node_modules/.cache/refpact` of the
+   * root, and a text names another directory.
+   *
+   * The facts are made again when one of these changes: the text of a file that the load
+   * read, which are the files of the program with the declaration files of the packages, the
+   * tsconfig files and what they extend, the `package.json` files of the project, the
+   * component files and the stylesheets; the names of the files below the root and below the directory of each
+   * tsconfig file, outside `node_modules` and `.git`; the names of the installed packages
+   * and a lockfile, there and in the directories above; the options of the load; and the
+   * versions of refpact, of TypeScript and of the runtime.
+   *
+   * A file that is added outside those directories, where an import then finds it, does not
+   * make them again: delete the directory then. `loadProjectFromMemory` keeps nothing.
+   * Default: `false`.
+   */
+  readonly cache?: boolean | string;
 }
 
 /** The tag of facts and declarations in test files (projects loaded with `testFiles`). */
@@ -215,9 +236,92 @@ export class Project {
  * that owns the file: `paths`, package `exports` and `imports`, and project references.
  */
 export function loadProject(tsconfig: string | readonly string[], options: LoadOptions = {}): Project {
-  const inputs = typeof tsconfig === "string" ? [tsconfig] : [...tsconfig];
+  const inputs = (typeof tsconfig === "string" ? [tsconfig] : [...tsconfig]).map((input) => path.resolve(input));
+  const { cache, ...rest } = options;
+  if (cache === undefined || cache === false) {
+    return revived(load(inputs, rest, false).project);
+  }
+  const first = inputs[0];
+  if (first === undefined) {
+    throw new Error("refpact: loadProject needs a tsconfig file");
+  }
+  const root = path.resolve(rest.root ?? (isDirectory(first) ? first : path.dirname(first)));
+  const directory = cache === true ? path.join(root, "node_modules", ".cache", "refpact") : path.resolve(cache);
+  const key = { refpact: OWN_VERSION, typescript: compilerVersion, runtime: process.versions, inputs, options: sorted(rest) };
+  const project = kept(directory, key, () => {
+    const loaded = load(inputs, rest, true);
+    // A file that is added below the root or beside a tsconfig file can be a file of the project.
+    const trees = [loaded.project.root, ...loaded.project.configFiles.map((file) => path.dirname(file))];
+    return { value: loaded.project, read: loaded.read, trees: [...new Set(trees)].sort() };
+  });
+  return revived(project);
+}
+
+/** The version of this package: facts of another version are not used again. */
+const OWN_VERSION = (createRequire(import.meta.url)("../../package.json") as { version: string }).version;
+
+/** The fields of a project as plain data, which a file or another process can hold. */
+type ProjectData = Pick<Project, "root" | "configFiles" | "facts" | "clientFiles" | "serverFiles">;
+
+/** What a load gives: the project, and the absolute paths that the load read or asked about. @internal */
+export interface Loaded {
+  readonly project: ProjectData;
+  readonly read: readonly string[];
+}
+
+function revived(data: ProjectData): Project {
+  return data instanceof Project ? data : new Project(data.root, data.configFiles, data.facts, data.clientFiles, data.serverFiles);
+}
+
+/** The value with the keys of each object in order, so that equal options give equal text. */
+function sorted(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sorted);
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([name, inner]) => [name, sorted(inner)]),
+    );
+  }
+  return value;
+}
+
+function isDirectory(file: string): boolean {
+  try {
+    return statSync(file).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Loads in this process, or in a process of Node when the compiler cannot run in this one:
+ * the client of the native compiler reads a handle that Bun does not have.
+ */
+function load(inputs: readonly string[], options: LoadOptions, track: boolean): Loaded {
+  if (nativeCompiler && process.versions["bun"] !== undefined) {
+    return loadInNode({ inputs, options, track }) as Loaded;
+  }
+  return loadHere(inputs, options, track);
+}
+
+/** Loads in this process. @internal */
+export function loadHere(inputs: readonly string[], options: LoadOptions, track = false): Loaded {
   // The directories of the configs that refpact writes for directories without one.
   const written: string[] = [];
+  if (!track) {
+    return { project: loadNoted(inputs, options, undefined, written), read: [] };
+  }
+  // The files of the programs, which the compiler read, and their package manifests.
+  const compiled = new Set<string>();
+  const { result: project, paths } = noting(() => loadNoted(inputs, options, compiled, written));
+  const synthetic = (file: string): boolean => written.some((dir) => file === dir || file.startsWith(`${dir}${path.sep}`));
+  return { project, read: [...new Set([...paths, ...compiled])].filter((file) => !synthetic(file)).sort() };
+}
+
+function loadNoted(inputs: readonly string[], options: LoadOptions, compiled: Set<string> | undefined, written: string[]): Project {
   try {
     const given = inputs.map((input) => configPath(input, written));
     const first = given[0];
@@ -232,6 +336,15 @@ export function loadProject(tsconfig: string | readonly string[], options: LoadO
     let project: Project;
     try {
       const own = configFiles.filter((file) => !written.includes(path.dirname(file)));
+      if (compiled !== undefined) {
+        for (const opened of session.projects) {
+          for (const file of opened.allFiles) {
+            compiled.add(file);
+          }
+        }
+        notePackageManifests(compiled);
+        noteExtended(own);
+      }
       const members = options.resolveMembers === true || options.followImplementations === true;
       const testPatterns =
         options.testFiles === true
@@ -299,7 +412,8 @@ export function loadProjectFromMemory(files: Readonly<Record<string, string>>, o
         JSON.stringify({ compilerOptions: defaultCompilerOptions(), include: ["**/*"] }),
       );
     }
-    return loadProject(directory, { ...options, root: directory });
+    // The directory is new for each call, so its facts would never be used again.
+    return loadProject(directory, { ...options, root: directory, cache: false });
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -513,6 +627,70 @@ function withReferences(configFiles: readonly string[]): string[] {
     }
   }
   return all;
+}
+
+/**
+ * Notes candidate `package.json` paths above the files that the compiler read (including
+ * installed packages in `node_modules`), whether present or absent, so editing or adding a
+ * manifest that changes `"exports"`, `"types"`, or `"main"` invalidates the kept facts (`cache.ts`).
+ */
+function notePackageManifests(compiled: Set<string>): void {
+  const seen = new Set<string>();
+  for (const file of [...compiled]) {
+    let dir = path.dirname(file);
+    while (!seen.has(dir)) {
+      seen.add(dir);
+      compiled.add(path.join(dir, "package.json"));
+      const parent = path.dirname(dir);
+      if (parent === dir) {
+        break;
+      }
+      dir = parent;
+    }
+  }
+}
+
+/**
+ * Reads the files that the given tsconfig files extend, at any depth. The compiler reads
+ * them itself; reading them here notes them, so that a change to one is seen (`cache.ts`).
+ */
+function noteExtended(configFiles: readonly string[]): void {
+  const seen = new Set<string>();
+  const pending = [...configFiles];
+  while (pending.length > 0) {
+    const file = pending.pop() as string;
+    if (seen.has(file)) {
+      continue;
+    }
+    seen.add(file);
+    let config: { extends?: unknown };
+    try {
+      config = parseJsonWithComments(readFileSync(file, "utf8"), file) as { extends?: unknown };
+    } catch {
+      continue;
+    }
+    for (const base of Array.isArray(config.extends) ? (config.extends as unknown[]) : [config.extends]) {
+      if (typeof base !== "string") {
+        continue;
+      }
+      // A relative path names a file, with or without `.json`. Another name is of a package.
+      const relative = base.startsWith(".") || path.isAbsolute(base);
+      const candidates = relative ? [path.resolve(path.dirname(file), base)] : [];
+      if (relative && !base.endsWith(".json")) {
+        candidates.push(`${candidates[0]}.json`);
+      }
+      if (!relative) {
+        for (const name of [base, `${base}.json`, `${base}/tsconfig.json`]) {
+          try {
+            candidates.push(createRequire(file).resolve(name));
+          } catch {
+            // The name is not of this form.
+          }
+        }
+      }
+      pending.push(...candidates.filter((candidate) => existsSync(candidate) && statSync(candidate).isFile()));
+    }
+  }
 }
 
 /** Parses JSON that may have comments and trailing commas, as tsconfig files do. */

@@ -1810,6 +1810,51 @@ rule `r` cannot be checked:
   kind `nope` is not known to this front end
 ```
 
+### a named slice joins all that its patterns match in one node, and the path of the node is the name
+
+```json
+{"must_be_acyclic":{"slices":[{"name":"xy","patterns":["features/x","features/y"]},"features/z","shared"]},"name":"r","subjects":{"all":true}}
+```
+
+Result:
+
+```text
+rule `r` is violated in 1 place(s):
+  features/x/two.ts:2:1: [r] xy is in a cycle of 2 (the tangle has 3 in all):
+      xy -> shared  at features/x/two.ts:2:1, uses shared/util.ts/#u (import)
+      shared -> xy  at shared/util.ts:1:1, uses features/x/one.ts/#r (import)
+```
+
+### the first entry with a pattern that matches the shortest prefix gives the slice
+
+```json
+{"must_be_acyclic":{"slices":["features/x",{"name":"rest","patterns":["features/*"]}]},"name":"r","subjects":{"any_of":["features/**"]}}
+```
+
+Result:
+
+```text
+rule `r` is violated in 1 place(s):
+  features/x/two.ts:1:1: [r] features/x is in a cycle of 2 (the tangle has 2 in all):
+      features/x -> rest  at features/x/two.ts:1:1, uses features/y/one.ts/#q (import)
+      rest -> features/x  at features/y/one.ts:1:1, uses features/x/one.ts/#r (import)
+```
+
+### a named slice with no name, with no pattern, or with a pattern that matches nothing is an error
+
+```json
+{"must_be_acyclic":{"slices":[{"name":"","patterns":["features/x"]},{"name":"n","patterns":[]},{"name":"m","patterns":["nothing/*","features/y"]}]},"name":"r","subjects":{"any_of":["features/**"]}}
+```
+
+Result:
+
+```text
+rule `r` cannot be checked:
+  a named slice has no name
+  the slice pattern list is empty
+  slice pattern `nothing/*` matches nothing in the analysed code
+```
+
 ## 11-baseline.json
 
 Baselines (SPEC section 7): accepted violations, keys without line numbers, and stale entries.
@@ -2550,6 +2595,22 @@ Result:
 ```text
 rule `r` is violated in 1 place(s):
   features/cart/total.ts: [r] features/cart/total.ts is in none of the places of the rule
+```
+
+### a named slice is one slice: a reference between its parts is no violation
+
+```json
+{"must_be_independent":{"slices":[{"name":"shop","patterns":["features/cart","features/shared"]},"features/pay"]},"name":"r","subjects":{"all":true}}
+```
+
+Result:
+
+```text
+rule `r` is violated in 4 place(s):
+  features/cart/index.ts:2:1: [r] features/cart/index.ts uses features/pay/index.ts/#pay (import)
+  features/pay/card.ts:1:1: [r] features/pay/card.ts uses features/cart/total.ts/#Total (import-type)
+  features/pay/card.ts:2:1: [r] features/pay/card.ts uses features/cart/index.ts/#again (import, written as features/pay/index.ts/#again)
+  features/shared/format.ts:1:1: [r] features/shared/format.ts uses features/pay/card.ts/#card (import, candidate)
 ```
 
 ## 13-used.json
@@ -5050,6 +5111,28 @@ rule `r` cannot be checked:
   layer pattern `crate::nothing` matches nothing in the analysed code
 ```
 
+### the label of a named slice is its name
+
+```json
+{"must_be_independent":{"slices":[{"name":"storage","patterns":["crate::db"]},"crate::api"]},"name":"r","subjects":{"all":true}}
+```
+
+The case asks for the diagram in `dot`.
+
+Result:
+
+```dot
+digraph {
+    label="r";
+    rankdir=LR;
+    node [shape=box];
+    n0 [label="crate::api", color="#d62728"];
+    n1 [label="storage", color="#d62728"];
+    n0 -> n1 [color="#d62728"];
+    n1 -> n0 [color="#d62728"];
+}
+```
+
 ## 26-entered-through.json
 
 `must_only_be_entered_through`: code outside a slice may only refer to it through one of its entry units.
@@ -5129,6 +5212,19 @@ Result:
 ```text
 rule `r` cannot be checked:
   the subjects select no unit that the rule can check
+```
+
+### the parts of a named slice may use the internal units of each other
+
+```json
+{"must_only_be_entered_through":{"entries":["features/*/index.ts"],"slices":[{"name":"shop","patterns":["features/cart","features/pay"]}]},"name":"r","subjects":{"any_of":["features/**"]}}
+```
+
+Result:
+
+```text
+rule `r` is violated in 1 place(s):
+  app/main.ts:2:1: [r] app/main.ts uses features/cart/internal/calc.ts/#secret (import)
 ```
 
 ## 27-item-negation.json

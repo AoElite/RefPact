@@ -6,7 +6,7 @@
  * first evaluation, and stays there while the object lives, so each further rule sends only
  * the rule.
  */
-import type { FactSet, Path, RawPattern, Rule, Severity } from "./model.ts";
+import type { FactSet, Path, RawPattern, Rule, Severity, Slice } from "./model.ts";
 import type {
   Applied,
   BaselineEntry,
@@ -81,15 +81,15 @@ export function select(rule: Rule, facts: FactSet): SelectResult {
 
 /**
  * The edges of a graph of what a rule sees, as the core makes them (SPEC section 8): the unit
- * graph, or with `subjects` the graph of the subjects.
+ * graph, with `subjects` the graph of the subjects, or with `slices` the graph of their slices.
  */
-export function graph(rule: Rule, facts: FactSet, subjects: boolean): GraphResult {
-  return request("graph", { handle: handleOf(facts), rule, subjects });
+export function graph(rule: Rule, facts: FactSet, subjects: boolean, slices?: readonly Slice[]): GraphResult {
+  return request("graph", { handle: handleOf(facts), rule, subjects, slices });
 }
 
 /** The tangles of the graph that {@link graph} gives. The core searches them only for this request. */
-export function tangles(rule: Rule, facts: FactSet, subjects: boolean): TanglesResult {
-  return request("graph", { handle: handleOf(facts), rule, subjects, tangles: true });
+export function tangles(rule: Rule, facts: FactSet, subjects: boolean, slices?: readonly Slice[]): TanglesResult {
+  return request("graph", { handle: handleOf(facts), rule, subjects, slices, tangles: true });
 }
 
 /**
@@ -129,8 +129,8 @@ export interface DiagramLayer {
  */
 export type DiagramNodes =
   | {
-      /** The slice patterns, as for `must-be-acyclic` with slices. */
-      readonly slices: readonly RawPattern[];
+      /** The slices, as for `must-be-acyclic` with slices. */
+      readonly slices: readonly Slice[];
     }
   | {
       /** The layers, from the top to the bottom. */

@@ -4,7 +4,7 @@
  * reports a target that names a module of Node or an export of such a package that does not
  * exist (SPEC section 5.1), as it does for a file of the project.
  */
-import { builtinModules } from "node:module";
+import { builtinModules, isBuiltin } from "node:module";
 
 import type { Fact, Path, RawPattern } from "../core/index.ts";
 import type { CompilerProject, TsSymbol } from "./compiler.ts";
@@ -14,8 +14,13 @@ const NODE = nodeSegment("");
 const PACKAGE_PREFIXES: readonly string[] = [NODE, "npm:"];
 const EXPORT = exportSegment("");
 
+/** Prefix-only built-ins that older Node 22 releases omit from `builtinModules`. */
+const PREFIX_ONLY_BUILTINS: readonly string[] = ["node:ffi", "node:sea", "node:sqlite", "node:test", "node:test/reporters"];
+
 /** The modules of Node as paths: `fs/promises` is `["node:fs", "promises"]`. */
-const NODE_MODULES: readonly Path[] = builtinModules.map((name) => {
+const NODE_MODULES: readonly Path[] = [
+  ...new Set([...builtinModules, ...PREFIX_ONLY_BUILTINS.filter((name) => isBuiltin(name))]),
+].map((name) => {
   const [module, ...subpath] = name.replace(/^node:/, "").split("/") as [string, ...string[]];
   return [nodeSegment(module), ...subpath];
 });
@@ -26,9 +31,16 @@ interface Listed {
   names: Set<string> | undefined;
 }
 
+interface SeenSymbol {
+  /** The export names of this compiler symbol, or `undefined` when the compiler does not list all of them. */
+  readonly names: readonly string[] | undefined;
+  /** The `base` ids that have already received `names`. */
+  readonly bases: Set<string>;
+}
+
 export class OutsideModules {
   private readonly modules = new Map<string, Listed>();
-  private readonly seen = new Map<CompilerProject, Set<unknown>>();
+  private readonly seen = new Map<CompilerProject, Map<unknown, SeenSymbol>>();
 
   /**
    * Reads what the module at `base` exports, when it is a package or a module of Node. One
@@ -42,15 +54,25 @@ export class OutsideModules {
     }
     let seen = this.seen.get(project);
     if (seen === undefined) {
-      seen = new Set();
+      seen = new Map();
       this.seen.set(project, seen);
     }
     const key = project.symbolKey(module);
-    if (seen.has(key)) {
+    let cached = seen.get(key);
+    if (cached === undefined) {
+      // A module without exports can be `declare module "m";`, which has every name. With
+      // `export =`, an import can name a property of the value. The load has asked for the
+      // exports of most modules before, so the second question is the one that costs.
+      const found = project.exportsOf(module);
+      const names = found.size === 0 || project.hasExportAssignment(module) ? undefined : [...found.keys()];
+      cached = { names, bases: new Set() };
+      seen.set(key, cached);
+    }
+    const id = base.join("\0");
+    if (cached.bases.has(id)) {
       return;
     }
-    seen.add(key);
-    const id = base.join("\0");
+    cached.bases.add(id);
     let listed = this.modules.get(id);
     if (listed === undefined) {
       listed = { base, names: new Set() };
@@ -59,15 +81,11 @@ export class OutsideModules {
     if (listed.names === undefined) {
       return;
     }
-    // A module without exports can be `declare module "m";`, which has every name. With
-    // `export =`, an import can name a property of the value. The load has asked for the
-    // exports of most modules before, so the second question is the one that costs.
-    const names = project.exportsOf(module);
-    if (names.size === 0 || project.hasExportAssignment(module)) {
+    if (cached.names === undefined) {
       listed.names = undefined;
       return;
     }
-    for (const name of names.keys()) {
+    for (const name of cached.names) {
       listed.names.add(name);
     }
   }
@@ -79,15 +97,14 @@ export class OutsideModules {
    */
   listed(facts: readonly Fact[]): { readonly items: Path[]; readonly closed: RawPattern[] } {
     const items = new Map<string, Path>(NODE_MODULES.map((module) => [module.join("\0"), module]));
-    const closed: RawPattern[] = [[`${NODE}*`]];
+    const closed: RawPattern[] = [[`${NODE}*`, "**"]];
     const add = (path: Path): void => {
       items.set(path.join("\0"), path);
     };
     for (const { base, names } of this.modules.values()) {
       if (names !== undefined) {
         closed.push([...base, `${EXPORT}*`]);
-        // Every module can have a default import: the compiler makes one for `export =`.
-        for (const name of [...names, "default"]) {
+        for (const name of names) {
           add([...base, exportSegment(name)]);
         }
       }
@@ -101,10 +118,10 @@ export class OutsideModules {
         if (head === undefined || !PACKAGE_PREFIXES.some((prefix) => head.startsWith(prefix))) {
           continue;
         }
-        if (head.startsWith(NODE)) {
-          add([head]);
-        }
         const name = path.findIndex((segment, index) => index > 0 && segment.startsWith(EXPORT));
+        if (head.startsWith(NODE)) {
+          add(name === -1 ? path : path.slice(0, name));
+        }
         if (name !== -1 && this.modules.get(path.slice(0, name).join("\0"))?.names !== undefined) {
           add(path.slice(0, name + 1));
         }

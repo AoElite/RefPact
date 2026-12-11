@@ -3,14 +3,11 @@
 use crate::check::{Checker, Scope, Setup};
 use crate::error::ErrorCode;
 use crate::graph::Slices;
-use crate::model::RawPattern;
+use crate::model::Slice;
 use crate::violation::{Detail, Violation};
 
 /// SPEC 4.5: the units, or the slices, must not form a cycle.
-pub(crate) fn acyclic<'c>(
-    slices: Option<&'c [RawPattern]>,
-    setup: &mut Setup,
-) -> Box<dyn Checker + 'c> {
+pub(crate) fn acyclic<'c>(slices: Option<&'c [Slice]>, setup: &mut Setup) -> Box<dyn Checker + 'c> {
     let slices = slices.map(|raw| setup.slices(raw));
     at_least_two_nodes(slices.as_ref(), setup);
     Box::new(move |scope: &Scope<'_>| -> Vec<Violation> { tangles(scope, slices.as_ref()) })

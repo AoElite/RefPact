@@ -1,5 +1,5 @@
 // JavaScript projects: read through a jsconfig.json or with default options, with ES modules and CommonJS.
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -16,10 +16,19 @@ const files: Record<string, string[]> = {
   "src/api.js": ['import { query } from "./db.js";', "/** Gets the rows. */", "export async function get() { return query(); }"],
   "src/db.js": ['import { readFileSync } from "node:fs";', "export function query() { return readFileSync; }"],
   "src/cli.cjs": ['const { get } = require("./api.js");', "module.exports = { run: get };"],
-  // Packages: one with types, one whose types are `export =`, and one that is only declared by name.
-  "src/packages.js": ['import { known, untold } from "typed";', 'import { run } from "commonjs";', 'import { any } from "shorthand";', "export const used = [known, untold, run, any];"],
+  // Packages: one with types (and a second subpath sharing the same declaration file), one
+  // whose types are `export =`, and one that is only declared by name.
+  "src/packages.js": [
+    'import { known, untold } from "typed";',
+    'import { known as aliasKnown } from "typed/alias";',
+    'import { run } from "commonjs";',
+    'import { any } from "shorthand";',
+    "export const used = [known, untold, aliasKnown, run, any];",
+  ],
   "src/shorthand.d.ts": ['declare module "shorthand";'],
-  "node_modules/typed/package.json": ['{ "name": "typed", "type": "module", "types": "index.d.ts", "main": "index.js" }'],
+  "node_modules/typed/package.json": [
+    '{ "name": "typed", "type": "module", "exports": { ".": { "types": "./index.d.ts", "default": "./index.js" }, "./alias": { "types": "./index.d.ts", "default": "./index.js" } } }',
+  ],
   "node_modules/typed/index.d.ts": ["export declare function known(): void;"],
   "node_modules/typed/index.js": ["export function known() {}", "export function untold() {}"],
   "node_modules/commonjs/package.json": ['{ "name": "commonjs", "types": "index.d.ts", "main": "index.js" }'],
@@ -42,8 +51,9 @@ it("a directory with a jsconfig.json is a JavaScript project", () => {
     "src/db.js:1 node:fs#readFileSync (import)",
     "src/packages.js:1 typed#known (import)",
     "src/packages.js:1 typed#untold (import)",
-    "src/packages.js:2 commonjs#run (import)",
-    "src/packages.js:3 shorthand#any (import)",
+    "src/packages.js:2 typed/alias#known (import)",
+    "src/packages.js:3 commonjs#run (import)",
+    "src/packages.js:4 shorthand#any (import)",
   ]);
 
   const result = rule("only the db reads files").files(all()).mustNotImport(anyOf(pkg("node:fs"))).evaluate(app);
@@ -55,8 +65,15 @@ it("a directory with a jsconfig.json is a JavaScript project", () => {
   // the package. A name that the code imports is never one, also when the types do not have it.
   const packages = (...names: [string, string][]) =>
     rule("r").files(all()).mustNotImport(anyOf(...names.map(([name, exported]) => pkg(name).export(exported)))).evaluate(app);
-  const misspelled = packages(["typed", "knwon"], ["typed", "known"], ["typed", "untold"]);
-  expect(!misspelled.ok && misspelled.errors.map((error) => error.value)).toEqual(["typed#knwon"]);
+  const misspelled = packages(
+    ["typed", "knwon"],
+    ["typed", "default"],
+    ["typed/alias", "knwon"],
+    ["typed", "known"],
+    ["typed/alias", "known"],
+    ["typed", "untold"],
+  );
+  expect(!misspelled.ok && misspelled.errors.map((error) => error.value)).toEqual(["typed#knwon", "typed#default", "typed/alias#knwon"]);
   // `export =` and `declare module "m";` do not say which names an import can have: with
   // `export =`, an import can name a property of the value, as `stop` here.
   const unknown = packages(["commonjs", "stop"], ["shorthand", "nope"], ["typed", "untold"]);
@@ -84,7 +101,12 @@ it("a directory without a config is read with default options", () => {
   expect(project.files).toEqual(["src/api.js", "src/cli.cjs", "src/db.mjs", "src/log.js"]);
   const imports = project.facts.facts.map((fact) => (fact.what.type === "reference" ? `${fact.file} ${printPath(fact.what.target, project.facts)}` : "?"));
   expect(imports).toEqual(["src/api.js src/db.mjs#query", "src/api.js src/log.js#log", "src/cli.cjs src/api.js#get"]);
-  // The config that refpact wrote is gone.
+  // The config that refpact wrote is gone, and stays out of the kept cache header.
+  expect(configs()).toEqual(before);
+  const cache = path.join(directory, "plain-cache");
+  expect(loadProject(plain, { cache }).files).toEqual(project.files);
+  const header = JSON.parse(readFileSync(path.join(cache, readdirSync(cache)[0] as string), "utf8").split("\n")[0] as string) as { read: string[] };
+  expect(header.read.some((file) => file.includes("refpact-config-"))).toBe(false);
   expect(configs()).toEqual(before);
 });
 

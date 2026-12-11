@@ -79,6 +79,8 @@ rule(name)
   | .must_be_acyclic_between(SLICES)   the slices of modules form no cycle
   | .must_be_independent_between(SLICES)   no slice uses another slice
   | .must_only_be_entered_through(SLICES, ENTRIES)  external code enters slices via entries only
+                                       SLICES: any_of(PATTERNS), slice(NAME, PATTERNS), or both
+                                       with .and_slice(NAME, PATTERNS)
   | .must_be_used()                    something outside each module uses it
   | .must_not_reach(TARGETS)           no chain of references leads to these paths
   | .must_be_reachable_from(ROOTS)     a chain of references leads from the roots to each module
@@ -231,6 +233,8 @@ rule("the parts of the crate form no cycle")
   `crate::frontend::passes::inline` is in the slice `crate::frontend`. References inside a
   slice do not count. A selected module without a slice is left out; the crate root has none
   with `crate::*`.
+- `slice("billing", ["crate::invoices", "crate::payments"])` is a slice with a name: one
+  slice for all that its patterns match. See [independent slices](#independent-slices).
 - A reference from a selected module to an item of another selected module is an edge. The
   filters apply: `except_in_test_code()` removes the edges that only tests make.
 - A reference through a re-export gives two edges: one to the module that re-exports, and one
@@ -848,7 +852,7 @@ rule("collections are imported")
 |---|---|
 | `targets(..)`, `paths(..)` | targets, as `must_not_use` checks them |
 | `units(..)` | module patterns, as the users of `must_only_be_used_by` |
-| `slices(..)`, `nodes(..)` | slice patterns, and the nodes of a graph: fewer than two cannot form a cycle |
+| `slices(..)`, `nodes(..)` | slices, each a `core::Slice::Pattern` or a `core::Slice::Named`, and the nodes of a graph: fewer than two cannot form a cycle |
 | `markers(..)`, `item_kinds(..)`, `visibilities(..)`, `relation(..)`, `related(..)`, `names(..)` | the values of the rules about markers and items |
 | `error(..)`, `has_errors()` | an error of your own, with a code and a role of the [specification](../conformance/SPEC.md) |
 
@@ -954,6 +958,37 @@ rule `a module that many modules use is stable` is violated in 1 place(s):
 For the metrics of larger parts, such as crates or features, take `subject_graph(slices)` with the
 slices of `Setup::slices` in a `Check`.
 
+#### Modules that belong together
+
+A check can demand that each module has its counterpart, such as a module `api` in each
+feature. The rule selects the modules, and the check looks for the path of each
+counterpart among the modules of the crate.
+
+```rust
+rule("each feature has a module api")
+    .modules(any_of(["crate::features::*"]))
+    .must_satisfy(|scope: &Scope<'_>| -> Vec<Violation> {
+        scope
+            .subjects()
+            .filter(|&unit| {
+                let mut api = scope.facts().units[unit].clone();
+                api.push("api".to_owned());
+                scope.unit(&api).is_none()
+            })
+            .map(|unit| scope.violation_of_unit(unit, Detail::custom("has no module `api`")))
+            .collect()
+    })
+    .check(&app);
+```
+
+```text
+rule `each feature has a module api` is violated in 1 place(s):
+  src/features/cart.rs: [each feature has a module api] crate::features::cart has no module `api`
+```
+
+In TypeScript, see [files that belong together](typescript.md#files-that-belong-together),
+where the counterpart is a test file beside each file.
+
 #### Rule sets of your own
 
 `rules(..)`, `layers(..)` and `onion_architecture(..)` are rule sets: several rules that one
@@ -1000,6 +1035,34 @@ rule("no feature uses another feature")
 - A reference through a re-export counts: a path whose definition is in another slice is a
   violation.
 - Fewer than two slices cannot fail, and are an error.
+
+A slice pattern gives one slice for each start of a path that it matches. `slice(..)` gives
+one slice with a name for all that its patterns match, so a part of the code that is in
+several places is one slice. Reports and diagrams show the name. `.and_slice(..)` adds a
+slice, also to the patterns of `any_of(..)`.
+
+```rust
+rule("billing and the shop do not use each other")
+    .modules(all())
+    .must_be_independent_between(
+        slice("billing", ["crate::invoices", "crate::payments"])
+            .and_slice("shop", ["crate::cart", "crate::catalog"]),
+    )
+    .check(&app);
+
+rule("the features and the platform form no cycle")
+    .modules(all())
+    .must_be_acyclic_between(
+        any_of(["crate::features::*"]).and_slice("platform", ["crate::db", "crate::log"]),
+    )
+    .check(&app);
+```
+
+- A module is in the first slice of the list that has a pattern for the shortest start of
+  its path that a pattern matches. With the second rule, `crate::features::cart::total` is
+  in the slice `crate::features::cart`, and `crate::db::pool` is in the slice `platform`.
+- Each pattern of a slice with a name must match, as every pattern must. A slice with an
+  empty name or with no pattern is an error.
 
 To allow code outside a slice to depend on it only through designated entry points (such as each
 feature's root module or public facade), use `must_only_be_entered_through(slices, entries)`:
@@ -1545,6 +1608,11 @@ Cargo builds these packages one time more slowly, and then keeps the result.
 
 Load the crate one time for all tests of a file, as the [quick start](#quick-start) does
 with `LazyLock`. `Crate::load` parses the files on up to eight threads.
+
+A load of the syntax keeps nothing between runs, because it is fast. The slow part of a load
+with `resolving_members` is the index of rust-analyzer, which [is kept](#method-calls-and-fields)
+in the `target` directory. In TypeScript, where every load runs the compiler, the option
+[`cache`](typescript.md#speed-of-the-tests) keeps the facts of a load in the same way.
 
 ## What counts as a use in Rust
 

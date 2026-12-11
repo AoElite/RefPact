@@ -50,7 +50,7 @@ pub use graph::{Chain, Edge, Graph, IncomingEdge, Search, Slices, Tangle};
 pub use item_check::{CustomItems, ItemCheck, ItemChecker, ItemScope};
 pub use model::{
     Candidates, Certainty, Declaration, Fact, FactSet, KindFilter, Property, RawPattern, Reference,
-    Relation, Targets, What,
+    Relation, Slice, Targets, What,
 };
 pub use pattern::{is_prefix, join, split, Path, Pattern};
 pub use report::{render_error, render_errors, render_violation, render_violations, PathFormat};

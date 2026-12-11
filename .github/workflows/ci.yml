@@ -84,6 +84,14 @@ jobs:
       # Build, the package tests with TypeScript 7.0, and the fixture app under Vitest and
       # node --test.
       - run: pnpm test
+      # Bun does not have the handle that the client of the TypeScript 7 compiler reads, so
+      # the package loads the project in a process of Node. The fixture app under the test
+      # runner of Bun runs that.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Fixture app under bun test
+        run: pnpm --filter fixture-app test:bun
       - name: Package tests with TypeScript 6
         run: pnpm --filter @aoelite/refpact-ts test:ts6
       - name: Package tests with TypeScript 7.1 (beta)

@@ -119,27 +119,31 @@ it("no list weakens a rule", () => {
       const misspelled = anyOf(
         pkg("fakepkg").export("thnig"),
         pkg("fakepkg/sub").export("subb"),
+        pkg("fakepkg/sub").export("default"),
         pkg("fakepkg").export("zz*"),
         pkg("@fixture/scoped").export("scopde"),
         pkg("node:fss"),
+        pkg("node:fs/promsies"),
         pkg("node:fs").export("readFileSycn"),
       );
       expect(errors(rule("r").files(all()).mustNotImport(misspelled))).toEqual([
         "pattern-matches-nothing target fakepkg#thnig",
         "pattern-matches-nothing target fakepkg/sub#subb",
+        "pattern-matches-nothing target fakepkg/sub#default",
         "pattern-matches-nothing target fakepkg#zz*",
         "pattern-matches-nothing target @fixture/scoped#scopde",
         "pattern-matches-nothing target node:fss",
+        "pattern-matches-nothing target node:fs/promsies",
         "pattern-matches-nothing target node:fs#readFileSycn",
       ]);
-      const exist = anyOf(pkg("fakepkg").export("th*"), pkg("fakepkg").export("default"), pkg("fs/promises"), pkg("node:*"));
+      const exist = anyOf(pkg("fakepkg").export("th*"), pkg("fakepkg").export("default"), pkg("fs/promises"), pkg("node:*"), pkg("node:test"), pkg("node:test/reporters"));
       expect(lines(rule("r").files(anyOf("src/forms/package_*.ts")).mustNotImport(exist))).toHaveLength(3);
     }
 
     // a package, a subpath of it and a list of packages are not checked for existence, and
     // neither are unverified targets
     {
-      const unknown = anyOf(pkg("no-such-package").export("gone"), pkg("fakepkg/gone").export("gone"), pkg("fake*").export("gone"));
+      const unknown = anyOf(pkg("no-such-package").export("gone"), pkg("fakepkg/gone").export("gone"), pkg("fake*").export("gone"), pkg("node:net").export("createServer"));
       expect(lines(rule("r").files(all()).mustNotImport(unknown))).toEqual([]);
       expect(lines(rule("r").files(all()).mustNotImport(unverified("src/generated/schema.ts", pkg("fakepkg").export("thnig"), pkg("node:fss"))))).toEqual([]);
       const mixed = rule("r").files(anyOf("src/forms/import_named.ts")).mustNotImport(anyOf("src/db/client.ts").andUnverified("src/generated/**"));

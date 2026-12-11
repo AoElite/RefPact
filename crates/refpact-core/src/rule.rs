@@ -4,7 +4,7 @@
 
 use crate::check::Custom;
 use crate::item_check::CustomItems;
-use crate::model::{Candidates, KindFilter, RawPattern, Targets};
+use crate::model::{Candidates, KindFilter, RawPattern, Slice, Targets};
 
 /// One architecture rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,13 +110,13 @@ pub enum Constraint {
     MustNotContain(Vec<String>),
     /// The references between the units, or between the slices, must not form a cycle.
     /// `None`: each unit is a node. `Some(vec![])` is an error.
-    MustBeAcyclic(Option<Vec<RawPattern>>),
+    MustBeAcyclic(Option<Vec<Slice>>),
     /// No reference may lead from one slice to another slice.
-    MustBeIndependent(Vec<RawPattern>),
+    MustBeIndependent(Vec<Slice>),
     /// Code outside a slice may only refer to it through one of its entry units.
     MustOnlyBeEnteredThrough {
-        /// The patterns of the slices. An empty list is an error.
-        slices: Vec<RawPattern>,
+        /// The slices. An empty list is an error.
+        slices: Vec<Slice>,
         /// The patterns of the entry units of the slices, which match units exactly.
         entries: Vec<RawPattern>,
     },

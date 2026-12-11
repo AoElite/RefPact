@@ -32,35 +32,51 @@ pub struct IncomingEdge<'a> {
     pub target: &'a Path,
 }
 
-/// Valid slice patterns, from [`crate::Setup::slices`].
+/// Valid slices, from [`crate::Setup::slices`].
 #[derive(Debug, Clone)]
 pub struct Slices {
-    patterns: Vec<Pattern>,
+    entries: Vec<SliceEntry>,
+}
+
+/// The valid patterns of one entry of the slices of a rule.
+#[derive(Debug, Clone)]
+pub(crate) struct SliceEntry {
+    pub(crate) patterns: Vec<Pattern>,
+    /// The path of the node of a named slice: its name. `None`: the entry is a slice
+    /// pattern, and the path of a node is the prefix that the pattern matches.
+    pub(crate) path: Option<Path>,
 }
 
 impl Slices {
-    pub(crate) fn new(patterns: Vec<Pattern>) -> Slices {
-        Slices { patterns }
+    pub(crate) fn new(entries: Vec<SliceEntry>) -> Slices {
+        Slices { entries }
     }
 
-    /// The slice of a unit: the shortest prefix of its path that a slice pattern matches
-    /// exactly. `None`: the unit is in no slice.
-    pub fn of<'u>(&self, unit: &'u [String]) -> Option<&'u [String]> {
-        slice_of(unit, &self.patterns).map(|length| &unit[..length])
+    /// The slice of a unit, as the path of its node (SPEC 4.5): the shortest prefix of the
+    /// path of the unit that a slice pattern matches exactly, or the name of the named slice
+    /// that has the pattern. The first entry with such a pattern decides. `None`: the unit
+    /// is in no slice.
+    pub fn of<'a>(&'a self, unit: &'a [String]) -> Option<&'a [String]> {
+        (1..=unit.len()).find_map(|length| {
+            let prefix = &unit[..length];
+            self.entries
+                .iter()
+                .find(|entry| entry.patterns.iter().any(|pattern| pattern.matches(prefix)))
+                .map(|entry| entry.path.as_deref().unwrap_or(prefix))
+        })
     }
 }
 
-/// The length of the shortest prefix of `unit` that matches a slice pattern exactly.
-pub(crate) fn slice_of(unit: &[String], slices: &[Pattern]) -> Option<usize> {
-    (1..=unit.len()).find(|&length| {
-        slices
-            .iter()
-            .any(|pattern| pattern.matches(&unit[..length]))
-    })
+/// Whether a slice pattern matches a prefix of `unit` exactly.
+pub(crate) fn has_slice(unit: &[String], pattern: &Pattern) -> bool {
+    (1..=unit.len()).any(|length| pattern.matches(&unit[..length]))
 }
 
 /// The path of the node that a unit belongs to.
-pub(crate) fn node_path<'a>(unit: &'a [String], slices: Option<&Slices>) -> Option<&'a [String]> {
+pub(crate) fn node_path<'a>(
+    unit: &'a [String],
+    slices: Option<&'a Slices>,
+) -> Option<&'a [String]> {
     match slices {
         None => Some(unit),
         Some(slices) => slices.of(unit),

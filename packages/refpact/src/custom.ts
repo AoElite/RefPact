@@ -1,5 +1,5 @@
 /** Checks of the user: what a rule sees, and how its violations are made (SPEC 4.15). */
-import type { Declaration, Detail, Fact, FactSet, Path, Reference, GraphResult, SelectResult, Step, TanglesResult, Violation } from "./core/index.ts";
+import type { Declaration, Detail, Fact, FactSet, Path, Reference, GraphResult, SelectResult, Slice, Step, TanglesResult, Violation } from "./core/index.ts";
 
 /** An import that the rule sees: the filters and the exemptions of the rule let it pass. */
 export interface SeenImport {
@@ -79,6 +79,8 @@ export interface Tangle {
 export interface ListNames {
   readonly targets: readonly string[];
   readonly files: readonly string[];
+  /** The lists of slices, by their names. */
+  readonly slices: ReadonlyMap<string, readonly Slice[]>;
 }
 
 type Selection = Extract<SelectResult, { ok: true }>;
@@ -87,8 +89,8 @@ export type CoreGraph = Extract<GraphResult, { ok: true }>;
 type CoreTangles = Extract<TanglesResult, { ok: true }>["tangles"];
 /** Asks the core for a graph or for its tangles. The core makes each only for a check that uses it. @internal */
 export interface CoreGraphs {
-  readonly graph: (subjects: boolean) => CoreGraph;
-  readonly tangles: (subjects: boolean) => CoreTangles;
+  readonly graph: (subjects: boolean, slices?: readonly Slice[]) => CoreGraph;
+  readonly tangles: (subjects: boolean, slices?: readonly Slice[]) => CoreTangles;
 }
 
 /**
@@ -112,9 +114,10 @@ export class Scope {
   protected readonly selection: Selection;
   private readonly selected: ReadonlySet<string>;
   private readonly lists: ReadonlyMap<string, readonly Path[]>;
+  private readonly slices: ReadonlyMap<string, readonly Slice[]>;
   private firstFiles: Map<string, string> | undefined;
   private readonly core: CoreGraphs;
-  private readonly made: { all?: Graph; subjects?: Graph } = {};
+  private readonly made: { all?: Graph; subjects?: Graph; slices: Map<string, Graph> } = { slices: new Map() };
 
   /** @internal */
   constructor(ruleName: string, facts: FactSet, selection: Selection, names: ListNames, core: CoreGraphs) {
@@ -126,6 +129,7 @@ export class Scope {
     this.subjects = selection.subjects.map((unit) => units[unit] as Path);
     this.selected = new Set(this.subjects.map(key));
     this.lists = new Map(names.files.map((name, list) => [name, (selection.units[list] ?? []).map((unit) => units[unit] as Path)]));
+    this.slices = names.slices;
     const subjectSet = new Set(selection.subjects);
     this.imports = selection.references.map((seen) => {
       const fact = facts.facts[seen.fact] as Fact;
@@ -186,10 +190,28 @@ export class Scope {
    * The graph of the selected files only, from the imports that the rule sees: the graph
    * whose tangles `mustBeAcyclic` reports. An import of a file that the rule does not select
    * is no edge, so a cycle through such a file is no tangle.
+   *
+   * With the name of a list of slices of the check, the nodes are the slices of the selected
+   * files: the graph whose tangles `mustBeAcyclicBetween` reports. The path of a node is the
+   * start of the path that a slice pattern matches, or the name of a slice with a name. An
+   * import inside a slice is no edge, and a file without a slice is in no node. Throws when
+   * the check names no such list.
    */
-  subjectGraph(): Graph {
-    this.made.subjects ??= new Graph(this.facts, this.core.graph(true), () => this.core.tangles(true));
-    return this.made.subjects;
+  subjectGraph(slices?: string): Graph {
+    if (slices === undefined) {
+      this.made.subjects ??= new Graph(this.facts, this.core.graph(true), () => this.core.tangles(true));
+      return this.made.subjects;
+    }
+    const list = this.slices.get(slices);
+    if (list === undefined) {
+      throw new TypeError(`refpact: rule \`${this.ruleName}\`: the check names no list of slices \`${slices}\``);
+    }
+    let made = this.made.slices.get(slices);
+    if (made === undefined) {
+      made = new Graph(this.facts, this.core.graph(true, list), () => this.core.tangles(true, list));
+      this.made.slices.set(slices, made);
+    }
+    return made;
   }
 
   /**
@@ -281,9 +303,11 @@ export class ItemScope extends Scope {
   }
 }
 
-/** A graph of files: see {@link Scope.fileGraph} and {@link Scope.subjectGraph}. */
+/** A graph of files, or of slices of files: see {@link Scope.fileGraph} and {@link Scope.subjectGraph}. */
 export class Graph {
-  /** The file of each node. */
+  /** The path of each node, in order: a file, or for a graph of slices a slice. */
+  readonly nodes: readonly Path[];
+  /** The path of each node. */
   private readonly units: readonly Path[];
   private readonly numbers: Map<string, number>;
   /** For each file, by its number: the edges, each with the number of the file that it leads to. */
@@ -297,7 +321,9 @@ export class Graph {
   /** @internal */
   constructor(facts: FactSet, graph: CoreGraph, coreTangles: () => CoreTangles) {
     this.coreTangles = coreTangles;
-    this.units = graph.nodes?.map((unit) => facts.units[unit] as Path) ?? facts.units;
+    // A node of a graph of slices comes as its path, and a node of the subjects as its unit.
+    this.units = graph.nodes?.map((node) => (typeof node === "number" ? (facts.units[node] as Path) : node)) ?? facts.units;
+    this.nodes = this.units;
     this.numbers = new Map();
     this.units.forEach((unit, number) => {
       if (!this.numbers.has(key(unit))) {
@@ -314,13 +340,13 @@ export class Graph {
     );
   }
 
-  /** The edges of a file, in the order of their first imports. A path that is no file of the graph has none. */
+  /** The edges of a node, in the order of their first imports. A path that is no node of the graph has none. */
   edgesOf(file: Path): readonly ImportEdge[] {
     const node = this.numbers.get(key(file));
     return node === undefined ? [] : (this.edges[node] as NumberedEdge[]);
   }
 
-  /** The incoming edges of a file: edges from other files that import `file`, in file order. */
+  /** The incoming edges of a node: edges from other nodes that import `file`, in the order of the nodes. */
   incomingOf(file: Path): readonly IncomingImportEdge[] {
     const target = this.numbers.get(key(file));
     if (target === undefined) {

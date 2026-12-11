@@ -15,6 +15,7 @@ import type {
   RawPattern,
   Rule as CoreRule,
   RuleError,
+  Slice as CoreSlice,
   Violation,
 } from "./core/index.ts";
 import { ItemScope, Scope } from "./custom.ts";
@@ -128,6 +129,55 @@ export class AnyOf<T extends Target = Target> {
   andUnverified(...patterns: Target[]): Targets {
     return new Targets(this.patterns, patterns);
   }
+
+  /** Adds a slice with a name to these slice patterns. See {@link slice}. */
+  andSlice(this: AnyOf<string>, name: string, ...patterns: string[]): Slices {
+    return new Slices(coreSlices(this)).andSlice(name, ...patterns);
+  }
+}
+
+/** The slices of a rule: slice patterns from {@link anyOf}, and slices with a name from {@link slice}. */
+export class Slices {
+  /** @internal */
+  readonly entries: readonly CoreSlice[];
+
+  /** @internal */
+  constructor(entries: readonly CoreSlice[]) {
+    this.entries = entries;
+  }
+
+  /** Adds a slice with a name. See {@link slice}. */
+  andSlice(name: string, ...patterns: string[]): Slices {
+    return new Slices([...this.entries, { name, patterns: patterns.map(filePattern) }]);
+  }
+}
+
+/**
+ * A slice with a name, for the rules about slices such as
+ * {@link ScopedRule.mustBeAcyclicBetween}. All that its patterns match is one slice, so a
+ * slice can have parts in several places. Reports and diagrams show the name.
+ *
+ * ```ts
+ * rule("billing and the shop form no cycle")
+ *   .files(all())
+ *   .mustBeAcyclicBetween(slice("billing", "src/invoices", "src/payments").andSlice("shop", "src/cart", "src/catalog"))
+ *   .check(app);
+ * ```
+ */
+export function slice(name: string, ...patterns: string[]): Slices {
+  return new Slices([]).andSlice(name, ...patterns);
+}
+
+/** Slices as the core sees them. */
+function coreSlices(slices: AnyOf<string> | Slices): readonly CoreSlice[] {
+  if (slices instanceof Slices) {
+    return slices.entries;
+  }
+  // Without the types, a selection of files gets here.
+  if (!(slices instanceof AnyOf)) {
+    throw new TypeError("refpact: the slices of a rule are anyOf(..) or slice(..), not a selection of files as in files(..)");
+  }
+  return slices.patterns.map(filePattern);
 }
 
 /** The union of some patterns: files for `files(..)`, targets for `mustNotImport(..)`. */
@@ -248,9 +298,11 @@ export class ScopedRule {
    * shortest start of its path that matches one of the patterns: with `src/features/*`, the
    * file `src/features/cart/view/list.ts` is in the slice `src/features/cart`. Imports inside
    * a slice do not count, and a file without a slice is left out.
+   *
+   * A slice of {@link slice} has a name and may have parts in several places.
    */
-  mustBeAcyclicBetween(slices: AnyOf<string>): ImportRule {
-    return this.rule({ type: "must-be-acyclic", slices: slices.patterns.map(filePattern) });
+  mustBeAcyclicBetween(slices: AnyOf<string> | Slices): ImportRule {
+    return this.rule({ type: "must-be-acyclic", slices: coreSlices(slices) });
   }
 
   /**
@@ -261,8 +313,8 @@ export class ScopedRule {
    * A file that the rule does not select is in no slice. Leave a shared part out with
    * `allExcept("src/features/shared/**")`.
    */
-  mustBeIndependentBetween(slices: AnyOf<string>): ImportRule {
-    return this.rule({ type: "must-be-independent", slices: slices.patterns.map(filePattern) });
+  mustBeIndependentBetween(slices: AnyOf<string> | Slices): ImportRule {
+    return this.rule({ type: "must-be-independent", slices: coreSlices(slices) });
   }
 
   /**
@@ -270,10 +322,10 @@ export class ScopedRule {
    * such as `src/features/*\/index.ts`. Files inside the same slice may import each other
    * freely, and imports that enter a slice through an entry barrel file are allowed.
    */
-  mustOnlyBeEnteredThrough(slices: AnyOf<string>, entries: AnyOf<string>): ImportRule {
+  mustOnlyBeEnteredThrough(slices: AnyOf<string> | Slices, entries: AnyOf<string>): ImportRule {
     return this.rule({
       type: "must-only-be-entered-through",
-      slices: slices.patterns.map(filePattern),
+      slices: coreSlices(slices),
       entries: entries.patterns.map(filePattern),
     });
   }
@@ -433,6 +485,11 @@ export interface CheckPatterns {
    * gives the files that a list matches, by the name of the list.
    */
   readonly files?: Readonly<Record<string, AnyOf<string>>>;
+  /**
+   * Lists of slices, as in `mustBeAcyclicBetween`. {@link Scope.subjectGraph} gives the graph
+   * of the slices of a list, by the name of the list.
+   */
+  readonly slices?: Readonly<Record<string, AnyOf<string> | Slices>>;
 }
 
 type CoreTargets = { anyOf: RawPattern[]; unverified: RawPattern[] };
@@ -450,13 +507,15 @@ function coreTargets(targets: AnyOf | Targets): CoreTargets {
 function customCheck(patterns: CheckPatterns | undefined): { constraint: CustomConstraint; names: ListNames } {
   const targets = Object.entries(patterns?.targets ?? {});
   const files = Object.entries(patterns?.files ?? {});
+  const slices = Object.entries(patterns?.slices ?? {}).map(([name, list]) => [name, coreSlices(list)] as const);
   return {
     constraint: {
       type: "custom",
       targets: targets.map(([, list]) => coreTargets(list)),
       units: files.map(([, list]) => list.patterns.map(filePattern)),
+      slices: slices.map(([, list]) => list),
     },
-    names: { targets: targets.map(([name]) => name), files: files.map(([name]) => name) },
+    names: { targets: targets.map(([name]) => name), files: files.map(([name]) => name), slices: new Map(slices) },
   };
 }
 
@@ -468,7 +527,7 @@ export interface Finder {
 
 /** The rules about `package.json` look at the imports of packages: the hit of an import is its package. */
 const ANY_PACKAGE: CustomConstraint = { type: "custom", targets: [{ anyOf: [], unverified: [[packageSegment("*")]] }] };
-const PACKAGE_NAMES: ListNames = { targets: ["package"], files: [] };
+const PACKAGE_NAMES: ListNames = { targets: ["package"], files: [], slices: new Map() };
 
 type PackageCheck = "declared" | "not-development";
 
@@ -657,8 +716,8 @@ export class ImportRule {
       return selection;
     }
     const scope = new (rule.constraint.type === "items" ? ItemScope : Scope)(rule.name, project.facts, selection, finder.names, {
-      graph: (subjects) => answered(rule.name, graph(rule, project.facts, subjects)),
-      tangles: (subjects) => answered(rule.name, tangles(rule, project.facts, subjects)).tangles,
+      graph: (subjects, slices) => answered(rule.name, graph(rule, project.facts, subjects, slices)),
+      tangles: (subjects, slices) => answered(rule.name, tangles(rule, project.facts, subjects, slices)).tangles,
     });
     return { ok: true, violations: finder.find(scope, project) };
   }

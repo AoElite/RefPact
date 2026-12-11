@@ -39,7 +39,7 @@ use crate::baseline::{
 use crate::diagram::{render_stale_diagram, DiagramFormat, DiagramLayer, DiagramNodes};
 use crate::error::{ErrorCode, Role, RuleError};
 use crate::eval::Prepared;
-use crate::model::{Candidates, Certainty, KindFilter, RawPattern, Targets};
+use crate::model::{Candidates, Certainty, KindFilter, RawPattern, Slice, Targets};
 use crate::pattern::Path;
 use crate::report::{render_error, render_errors, render_violation, render_violations, PathFormat};
 use crate::rule::{
@@ -49,7 +49,7 @@ use crate::violation::{Detail, End, Step, Violation};
 
 /// The version of the wire format. A binding checks it with the request `version`, so that a
 /// stale build of the core fails at once and not with odd results.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The state of one binding: the fact sets that it loaded.
 #[derive(Debug, Default)]
@@ -120,7 +120,8 @@ impl Session {
                     .ok_or("the fact set was dropped")?;
                 let subjects = optional(&request, "subjects", boolean)?.unwrap_or(false);
                 let tangles = optional(&request, "tangles", boolean)?.unwrap_or(false);
-                let graph = select::GraphAnswer::new(subjects, tangles);
+                let slices = optional(&request, "slices", slices)?;
+                let graph = select::GraphAnswer::new(subjects, tangles, slices);
                 match facts.evaluate_check(&rule, &graph) {
                     Ok(_) => graph.answer(),
                     Err(errors) => errors_answer(&errors),
@@ -147,7 +148,7 @@ impl Session {
                 let rule = get(&request, "rule", |rule| {
                     rule_with(rule, |_| Ok(Constraint::MustBeUsed))
                 })?;
-                let slices = optional(&request, "slices", patterns)?;
+                let slices = optional(&request, "slices", slices)?;
                 let layers = optional(&request, "layers", |value| list(value, diagram_layer))?;
                 let nodes = match (&slices, &layers) {
                     (Some(_), Some(_)) => {
@@ -394,6 +395,17 @@ fn patterns(value: &Value) -> Read<Vec<RawPattern>> {
     paths(value)
 }
 
+/// The slices of a rule: each entry is a slice pattern, or a named slice `{ name, patterns }`.
+fn slices(value: &Value) -> Read<Vec<Slice>> {
+    list(value, |entry| match entry {
+        Value::Object(_) => Ok(Slice::Named {
+            name: get(entry, "name", string)?,
+            patterns: get(entry, "patterns", patterns)?,
+        }),
+        _ => strings(entry).map(Slice::Pattern),
+    })
+}
+
 fn targets(value: &Value) -> Read<Targets> {
     Ok(Targets {
         any_of: get(value, "anyOf", patterns)?,
@@ -494,10 +506,10 @@ fn constraint(value: &Value) -> Read<Constraint> {
         "must-not-use" => Constraint::MustNotUse(get(value, "targets", targets)?),
         "must-only-use" => Constraint::MustOnlyUse(get(value, "targets", targets)?),
         "must-not-contain" => Constraint::MustNotContain(get(value, "markers", strings)?),
-        "must-be-acyclic" => Constraint::MustBeAcyclic(optional(value, "slices", patterns)?),
-        "must-be-independent" => Constraint::MustBeIndependent(get(value, "slices", patterns)?),
+        "must-be-acyclic" => Constraint::MustBeAcyclic(optional(value, "slices", slices)?),
+        "must-be-independent" => Constraint::MustBeIndependent(get(value, "slices", slices)?),
         "must-only-be-entered-through" => Constraint::MustOnlyBeEnteredThrough {
-            slices: get(value, "slices", patterns)?,
+            slices: get(value, "slices", slices)?,
             entries: get(value, "entries", patterns)?,
         },
         "must-be-used" => Constraint::MustBeUsed,
@@ -547,23 +559,25 @@ fn items_with(value: &Value, must: impl Fn(&Value) -> Read<Demand>) -> Read<Item
 
 /// The constraint of `select`: a custom check of units, or of the items that filters select.
 fn selection(value: &Value) -> Read<select::Selection> {
-    let lists = |custom: &Value| -> Read<(Vec<Targets>, Vec<Vec<RawPattern>>)> {
+    let lists = |custom: &Value| -> Read<select::Lists> {
         match tag(custom)?.as_str() {
-            "custom" => Ok((
-                list_or_empty(custom, "targets", targets)?,
-                list_or_empty(custom, "units", patterns)?,
-            )),
+            "custom" => Ok(select::Lists {
+                targets: list_or_empty(custom, "targets", targets)?,
+                units: list_or_empty(custom, "units", patterns)?,
+                slices: list_or_empty(custom, "slices", slices)?,
+            }),
             other => Err(context("type", unknown("custom check", other))),
         }
     };
     if get(value, "type", string)? != "items" {
-        let (targets, units) = lists(value)?;
-        return Ok(select::Selection::new(targets, units, None));
+        return Ok(select::Selection::new(lists(value)?, None));
     }
     // The demand is the check of the caller.
     let filters = items_with(value, |_| Ok(Demand::NotExist))?;
-    let (targets, units) = get(value, "must", lists)?;
-    Ok(select::Selection::new(targets, units, Some(filters)))
+    Ok(select::Selection::new(
+        get(value, "must", lists)?,
+        Some(filters),
+    ))
 }
 
 fn step(value: &Value) -> Read<Step> {
@@ -1009,7 +1023,7 @@ mod tests {
         let mut session = Session::new();
         assert_eq!(
             call(&mut session, r#"{"op": "version"}"#).get("version"),
-            Some(&Value::Number(1.0))
+            Some(&Value::Number(2.0))
         );
         let loaded = call(
             &mut session,
@@ -1210,6 +1224,26 @@ mod tests {
                 r#"{"ok":true,"tangles":[]}"#
             ]
         );
+        // With `slices`, a node is a slice, by its path: a named slice joins `a` and `b`.
+        let of_slices = |session: &mut Session, slices: &str, tangles: bool| {
+            let request = format!(
+                r#"{{"op": "graph", "handle": 1, "slices": {slices}, "tangles": {tangles}, {all}}}"#
+            );
+            call(session, &request).to_text()
+        };
+        let joined = r#"[{"name": "ab", "patterns": [["a"], ["b"]]}, ["c"]]"#;
+        assert_eq!(
+            of_slices(&mut tangled, joined, false),
+            r#"{"ok":true,"nodes":[["ab"],["c"]],"edges":[[[1,0,1]],[[0,1,0]]]}"#
+        );
+        assert_eq!(
+            of_slices(&mut tangled, joined, true),
+            r#"{"ok":true,"tangles":[{"members":[0,1],"cycle":[[0,0],[1,0]]}]}"#
+        );
+        assert_eq!(
+            of_slices(&mut tangled, r#"[["nothing"]]"#, false),
+            r#"{"ok":false,"errors":[{"code":"pattern-matches-nothing","role":"slice","value":"nothing"}]}"#
+        );
         // The errors of the rule are the answer, as for `select`.
         assert_eq!(
             of_subjects(&mut tangled, r#"[["nothing"]]"#)[0],
@@ -1221,11 +1255,12 @@ mod tests {
             r#"{"op": "select", "handle": 1, "rule": {"name": "r",
                 "subjects": {"include": {"type": "all"}},
                 "constraint": {"type": "custom", "targets": [{"anyOf": [["src", "nothing.ts"]]}],
-                    "units": [[["lib", "*"]], []]}}}"#,
+                    "units": [[["lib", "*"]], []],
+                    "slices": [[["src"]], [{"name": "", "patterns": []}]]}}}"#,
         );
         assert_eq!(
             invalid.to_text(),
-            r#"{"ok":false,"errors":[{"code":"pattern-matches-nothing","role":"target","value":"src/nothing.ts"},{"code":"pattern-matches-nothing","role":"place","value":"lib/*"},{"code":"empty-list","role":"place"}]}"#
+            r#"{"ok":false,"errors":[{"code":"pattern-matches-nothing","role":"target","value":"src/nothing.ts"},{"code":"pattern-matches-nothing","role":"place","value":"lib/*"},{"code":"empty-list","role":"place"},{"code":"empty-name","role":"slice"},{"code":"empty-list","role":"slice"}]}"#
         );
         // `evaluate` has no check for a custom constraint, and `select` takes no other one.
         let custom = r#"{"op": "evaluate", "handle": 1, "rule": {"name": "r",

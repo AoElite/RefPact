@@ -73,17 +73,49 @@ fn is_grounded(pattern: &Pattern, facts: &FactSet) -> bool {
             .any(|item| item.len() < pattern.len() && pattern.literal_prefix_is(item))
 }
 
+/// The prefix of `path` before the first attached segment (SPEC section 3), such as `#export`.
+fn before_attached<'a>(path: &'a [String], attached: &[String]) -> &'a [String] {
+    if attached.is_empty() {
+        return path;
+    }
+    let end = path
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, segment)| {
+            attached
+                .iter()
+                .any(|prefix| segment.starts_with(prefix.as_str()))
+        })
+        .map_or(path.len(), |(index, _)| index);
+    &path[..end]
+}
+
 /// True when a pattern of `closed` covers the start of the pattern and no item has that
 /// start (SPEC 5.1). `closed` says that `items` holds every path that it matches, so the
 /// pattern then names nothing.
 fn is_closed_without_item(raw: &[String], facts: &FactSet) -> bool {
     facts.closed.iter().any(|closed| {
-        let length = closed.len();
         // Most closed patterns are about another first segment: no pattern is made for them.
         let near = closed
             .first()
             .is_some_and(|head| raw.first() == Some(head) || head.contains('*'));
-        if !near || raw.len() < length || raw[..length].iter().any(|segment| segment == "**") {
+        if !near {
+            return false;
+        }
+        if closed.last().map(String::as_str) == Some("**") {
+            let target = before_attached(raw, &facts.attached_prefixes);
+            let (Some(cover), Some(start)) = (Pattern::new(closed), Pattern::new(target)) else {
+                return false;
+            };
+            return cover.matches(target)
+                && !facts.items.iter().any(|item| {
+                    let item = before_attached(item, &facts.attached_prefixes);
+                    start.matches_within(item)
+                });
+        }
+        let length = closed.len();
+        if raw.len() < length || raw[..length].iter().any(|segment| segment == "**") {
             return false;
         }
         let (Some(cover), Some(start)) = (Pattern::new(closed), Pattern::new(&raw[..length]))

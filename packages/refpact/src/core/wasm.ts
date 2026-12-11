@@ -24,7 +24,7 @@ declare namespace WebAssembly {
 }
 
 /** The version of the wire format that this package speaks. */
-const VERSION = 1;
+const VERSION = 2;
 
 interface Exports {
   readonly memory: WebAssembly.Memory;

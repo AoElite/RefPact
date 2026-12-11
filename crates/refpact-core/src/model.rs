@@ -221,6 +221,28 @@ pub struct Targets {
     pub unverified: Vec<RawPattern>,
 }
 
+/// One entry of the slices of a rule (SPEC 4.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Slice {
+    /// A slice pattern. Each start of a path that it matches is a slice of its own: with
+    /// `features::*`, each feature is a slice.
+    Pattern(RawPattern),
+    /// A named slice: one slice for all that its slice patterns match, so that a slice can
+    /// have parts in several places. The path of its node is the name.
+    Named {
+        /// The name of the slice. An empty name is an error.
+        name: String,
+        /// The slice patterns of the parts. An empty list is an error.
+        patterns: Vec<RawPattern>,
+    },
+}
+
+impl From<RawPattern> for Slice {
+    fn from(pattern: RawPattern) -> Slice {
+        Slice::Pattern(pattern)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// Which reference kinds a rule looks at.
 pub enum KindFilter {
