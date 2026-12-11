@@ -365,10 +365,13 @@ it("cache: the facts of a load are kept, and made again when what the load read 
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     writeFileSync(path.join(root, file), text);
   };
-  put("tsconfig.json", JSON.stringify({ extends: "./base.json", include: ["src"] }));
+  put("tsconfig.json", JSON.stringify({ extends: ["./base.json", "cfg-pkg"], include: ["src"] }));
   put("base.json", JSON.stringify({ compilerOptions: { module: "preserve", noEmit: true, types: [] } }));
+  put("node_modules/cfg-pkg/package.json", JSON.stringify({ name: "cfg-pkg", version: "1.0.0", tsconfig: "./preset.json" }));
+  put("node_modules/cfg-pkg/preset.json", JSON.stringify({ compilerOptions: { allowJs: false } }));
   put("src/a.ts", 'import { b } from "./b";\nimport { thing } from "pkg";\nimport { raw } from "bare";\nexport const a = [b, thing, raw];\n');
   put("src/b.ts", "export const b = 1;\n");
+  put("src/extra.js", "export const extra = 1;\n");
   put("node_modules/pkg/package.json", JSON.stringify({ name: "pkg", version: "1.0.0", types: "index.d.ts" }));
   put("node_modules/pkg/index.d.ts", "export declare const thing: number;\n");
   put("node_modules/pkg/alt.d.ts", "export declare const thing: string;\n");
@@ -413,10 +416,11 @@ it("cache: the facts of a load are kept, and made again when what the load read 
   put("notes.txt", "two");
   put(".git/index", "x");
   expect(isKept()).toBe(true);
-  // A tsconfig file that another extends, the declaration file of a package, a package
-  // manifest that switches between existing declaration files (or is newly added to a package),
-  // a package that is added, and a lockfile.
+  // A tsconfig file that another extends (relative or via a package's `tsconfig` field), the
+  // declaration file of a package, a package manifest that switches between existing
+  // declaration files (or is newly added to a package), a package that is added, and a lockfile.
   madeAgainBy(() => put("base.json", JSON.stringify({ compilerOptions: { module: "preserve", noEmit: true, types: [], strict: true } })));
+  expect(madeAgainBy(() => put("node_modules/cfg-pkg/preset.json", JSON.stringify({ compilerOptions: { allowJs: true } }))).files).toContain("src/extra.js");
   madeAgainBy(() => put("node_modules/pkg/index.d.ts", "export declare const thing: string;\n"));
   madeAgainBy(() => put("node_modules/pkg/package.json", JSON.stringify({ name: "pkg", version: "1.0.0", types: "alt.d.ts" })));
   const withBareManifest = madeAgainBy(() => put("node_modules/bare/package.json", JSON.stringify({ name: "bare", version: "1.0.0", types: "alt.d.ts" })));
@@ -441,7 +445,7 @@ it("cache: the facts of a load are kept, and made again when what the load read 
   // `true` keeps the facts in `node_modules/.cache/refpact` of the root.
   const standard = path.join(root, "node_modules", ".cache", "refpact");
   expect(existsSync(standard)).toBe(false);
-  expect(loadProject(root, { cache: true }).files).toEqual(["src/a.ts", "src/b.ts", "src/new.ts"]);
+  expect(loadProject(root, { cache: true }).files).toEqual(["src/a.ts", "src/b.ts", "src/extra.js", "src/new.ts"]);
   mark(standard);
   expect(loadProject(root, { cache: true }).clientFiles).toEqual(["kept"]);
 

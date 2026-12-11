@@ -680,6 +680,21 @@ function noteExtended(configFiles: readonly string[]): void {
         candidates.push(`${candidates[0]}.json`);
       }
       if (!relative) {
+        const pkgManifest = findPackageManifest(path.dirname(file), base);
+        if (pkgManifest !== undefined) {
+          try {
+            const manifest = JSON.parse(readFileSync(pkgManifest, "utf8")) as { tsconfig?: unknown };
+            if (typeof manifest.tsconfig === "string") {
+              const selected = path.resolve(path.dirname(pkgManifest), manifest.tsconfig);
+              candidates.push(selected);
+              if (!selected.endsWith(".json")) {
+                candidates.push(`${selected}.json`);
+              }
+            }
+          } catch {
+            // Unreadable manifest; fall through to Node resolution.
+          }
+        }
         for (const name of [base, `${base}.json`, `${base}/tsconfig.json`]) {
           try {
             candidates.push(createRequire(file).resolve(name));
@@ -690,6 +705,22 @@ function noteExtended(configFiles: readonly string[]): void {
       }
       pending.push(...candidates.filter((candidate) => existsSync(candidate) && statSync(candidate).isFile()));
     }
+  }
+}
+
+/** Finds `<dir>/node_modules/<specifier>/package.json` walking up from `start`, noting each check. */
+function findPackageManifest(start: string, specifier: string): string | undefined {
+  let dir = start;
+  for (;;) {
+    const manifest = path.join(dir, "node_modules", specifier, "package.json");
+    if (existsSync(manifest) && statSync(manifest).isFile()) {
+      return manifest;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) {
+      return undefined;
+    }
+    dir = parent;
   }
 }
 
