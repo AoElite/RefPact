@@ -82,12 +82,14 @@ export type Failure =
 /** The error that `check` throws. Its message is the report. */
 export class ArchitectureError extends Error {
   /** Why the rule did not pass. */
-  readonly failure: Failure;
+  declare readonly failure: Failure;
 
   constructor(failure: Failure) {
     super(failure.message);
     this.name = "ArchitectureError";
-    this.failure = failure;
+    // Not enumerable: a test runner that prints the properties of an error, as that of Node
+    // does, would print the report a second time, and the violations as `[Object]`.
+    Object.defineProperty(this, "failure", { value: failure, enumerable: false });
   }
 }
 

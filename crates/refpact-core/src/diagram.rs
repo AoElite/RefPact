@@ -8,7 +8,7 @@ use crate::check::{Check, Checker, Scope, Setup};
 use crate::error::{Role, RuleError};
 use crate::eval::Prepared;
 use crate::graph::{Graph, Slices};
-use crate::model::RawPattern;
+use crate::model::{RawPattern, Slice};
 use crate::pattern::Pattern;
 use crate::report::PathFormat;
 use crate::rule::Rule;
@@ -83,7 +83,7 @@ pub enum DiagramNodes<'a> {
     #[default]
     Subjects,
     /// One node for each slice of the subjects, as for `must_be_acyclic` with slices.
-    Slices(&'a [RawPattern]),
+    Slices(&'a [Slice]),
     /// One node for each layer, from the top to the bottom. A subject is in the first layer
     /// that has a pattern that matches it, and in no node when no layer matches it.
     Layers(&'a [DiagramLayer]),

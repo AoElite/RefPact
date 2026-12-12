@@ -15,8 +15,13 @@ pub struct FactSet {
     /// The file of each unit, in the order of `units`. Empty for front ends that do not
     /// give them: the file of a unit is then that of its first fact.
     pub unit_files: Vec<String>,
-    /// Paths of all known named things inside units.
+    /// Paths of all known named things inside units, and of the named things that `closed`
+    /// covers.
     pub items: Vec<Path>,
+    /// Patterns of paths outside the units for which `items` holds every path that they
+    /// match: all modules of the standard library by name, or all exports of one package. A
+    /// target that such a pattern covers is checked for existence (SPEC 5.1). Default: none.
+    pub closed: Vec<RawPattern>,
     /// All reference kinds the front end can produce.
     pub kinds: Vec<String>,
     /// All markers the front end can produce.
@@ -214,6 +219,28 @@ pub struct Targets {
     pub any_of: Vec<RawPattern>,
     /// Never checked for existence.
     pub unverified: Vec<RawPattern>,
+}
+
+/// One entry of the slices of a rule (SPEC 4.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Slice {
+    /// A slice pattern. Each start of a path that it matches is a slice of its own: with
+    /// `features::*`, each feature is a slice.
+    Pattern(RawPattern),
+    /// A named slice: one slice for all that its slice patterns match, so that a slice can
+    /// have parts in several places. The path of its node is the name.
+    Named {
+        /// The name of the slice. An empty name is an error.
+        name: String,
+        /// The slice patterns of the parts. An empty list is an error.
+        patterns: Vec<RawPattern>,
+    },
+}
+
+impl From<RawPattern> for Slice {
+    fn from(pattern: RawPattern) -> Slice {
+        Slice::Pattern(pattern)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

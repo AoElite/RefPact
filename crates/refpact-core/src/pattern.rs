@@ -13,6 +13,35 @@ pub fn join(segments: &[String], separator: &str) -> String {
     segments.join(separator)
 }
 
+/// Prints a path or raw pattern in a path format (SPEC section 3): joined with `separator`,
+/// where a segment after the first that starts with one of `attached` has no separator
+/// before it, and the first segment loses the first of `hidden` that it starts with.
+pub(crate) fn print_path(
+    segments: &[String],
+    separator: &str,
+    attached: &[String],
+    hidden: &[String],
+) -> String {
+    let mut text = String::new();
+    for (index, segment) in segments.iter().enumerate() {
+        if index == 0 {
+            let shown = hidden
+                .iter()
+                .find_map(|prefix| segment.strip_prefix(prefix.as_str()));
+            text.push_str(shown.unwrap_or(segment));
+        } else {
+            if !attached
+                .iter()
+                .any(|prefix| segment.starts_with(prefix.as_str()))
+            {
+                text.push_str(separator);
+            }
+            text.push_str(segment);
+        }
+    }
+    text
+}
+
 /// True when `prefix` is a prefix of `path`. A path is a prefix of itself.
 pub fn is_prefix(prefix: &[String], path: &[String]) -> bool {
     prefix.len() <= path.len() && prefix.iter().zip(path).all(|(a, b)| a == b)

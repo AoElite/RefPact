@@ -18,13 +18,13 @@ use refpact::core::{
     apply_baseline, evaluate, join, parse_baseline, render_errors, render_violations, split,
     Candidates, Certainty, Constraint, Declaration, Demand, Detail, DiagramFormat, DiagramLayer,
     DiagramNodes, End, Exemption, Fact, FactSet, Include, Items, KindFilter, PathFormat, Prepared,
-    Property, RawPattern, Reference, Related, Relation, Rule, RuleError, Severity, StaleEntry,
-    Step, Subjects, Targets, Violation, What,
+    Property, Reference, Related, Relation, Rule, RuleError, Severity, Slice, StaleEntry, Step,
+    Subjects, Targets, Violation, What,
 };
 use serde_json::{json, Value};
 
 /// The number of cases the directory holds. A harness that runs fewer cases must fail.
-const EXPECTED_CASES: usize = 326;
+const EXPECTED_CASES: usize = 335;
 
 /// The case files in the order of their names: the file name and the content.
 fn case_files() -> Vec<(String, Value)> {
@@ -140,7 +140,7 @@ fn every_case_gives_the_same_report_through_the_wire() {
                             })
                             .collect();
                     }
-                    None => request["slices"] = json!(diagram_slices(&rule)),
+                    None => request["slices"] = json!(diagram_slices(&rule).map(wire_slices)),
                 }
                 let answer: Value =
                     serde_json::from_str(&session.call(&request.to_string()).expect("diagram"))
@@ -208,6 +208,16 @@ fn wire_patterns(patterns: &[Vec<String>]) -> Value {
     json!(patterns)
 }
 
+fn wire_slices(slices: &[Slice]) -> Value {
+    slices
+        .iter()
+        .map(|slice| match slice {
+            Slice::Pattern(pattern) => json!(pattern),
+            Slice::Named { name, patterns } => json!({"name": name, "patterns": patterns}),
+        })
+        .collect()
+}
+
 fn wire_facts(facts: &FactSet) -> Value {
     let fact = |fact: &Fact| {
         let what = match &fact.what {
@@ -233,6 +243,7 @@ fn wire_facts(facts: &FactSet) -> Value {
     json!({
         "separator": facts.separator, "units": facts.units, "unitLines": facts.unit_lines, "unitFiles": facts.unit_files,
         "items": facts.items,
+        "closed": facts.closed,
         "kinds": facts.kinds, "markers": facts.markers, "tags": facts.tags,
         "facts": facts.facts.iter().map(fact).collect::<Vec<_>>(),
         "declarations": facts.declarations.iter().map(declaration).collect::<Vec<_>>(),
@@ -255,12 +266,14 @@ fn wire_rule(rule: &Rule) -> Value {
         Constraint::MustNotContain(markers) => {
             json!({"type": "must-not-contain", "markers": markers})
         }
-        Constraint::MustBeAcyclic(slices) => json!({"type": "must-be-acyclic", "slices": slices}),
+        Constraint::MustBeAcyclic(slices) => {
+            json!({"type": "must-be-acyclic", "slices": slices.as_deref().map(wire_slices)})
+        }
         Constraint::MustBeIndependent(slices) => {
-            json!({"type": "must-be-independent", "slices": wire_patterns(slices)})
+            json!({"type": "must-be-independent", "slices": wire_slices(slices)})
         }
         Constraint::MustOnlyBeEnteredThrough { slices, entries } => {
-            json!({"type": "must-only-be-entered-through", "slices": wire_patterns(slices), "entries": wire_patterns(entries)})
+            json!({"type": "must-only-be-entered-through", "slices": wire_slices(slices), "entries": wire_patterns(entries)})
         }
         Constraint::MustBeUsed => json!({"type": "must-be-used"}),
         Constraint::MustNotReach(found) => {
@@ -419,6 +432,7 @@ fn fact_set(json: &Value, separator: &str) -> FactSet {
         },
         unit_files: strings(&json["unit_files"]),
         items: paths(&json["items"], separator),
+        closed: paths(&json["closed"], separator),
         kinds: strings(&json["kinds"]),
         markers: strings(&json["markers"]),
         tags: strings(&json["tags"]),
@@ -603,14 +617,31 @@ fn rule(json: &Value, separator: &str) -> Rule {
         Value::Null => None,
         list => Some(paths(list, separator)),
     };
+    // An entry of `slices` is a slice pattern, or a named slice `{ name, patterns }`.
+    let slices = || match &value["slices"] {
+        Value::Null => None,
+        Value::Array(entries) => Some(
+            entries
+                .iter()
+                .map(|entry| match entry {
+                    Value::Object(named) => Slice::Named {
+                        name: named["name"].as_str().expect("name").to_owned(),
+                        patterns: paths(&named["patterns"], separator),
+                    },
+                    pattern => Slice::Pattern(path(pattern, separator)),
+                })
+                .collect(),
+        ),
+        other => panic!("slices: {other}"),
+    };
     let constraint = match key {
         "must_not_use" => Constraint::MustNotUse(targets(value)),
         "must_only_use" => Constraint::MustOnlyUse(targets(value)),
         "must_not_contain" => Constraint::MustNotContain(strings(value)),
-        "must_be_acyclic" => Constraint::MustBeAcyclic(list("slices")),
-        "must_be_independent" => Constraint::MustBeIndependent(list("slices").expect("slices")),
+        "must_be_acyclic" => Constraint::MustBeAcyclic(slices()),
+        "must_be_independent" => Constraint::MustBeIndependent(slices().expect("slices")),
         "must_only_be_entered_through" => Constraint::MustOnlyBeEnteredThrough {
-            slices: list("slices").expect("slices"),
+            slices: slices().expect("slices"),
             entries: list("entries").expect("entries"),
         },
         "must_be_used" => Constraint::MustBeUsed,
@@ -1077,7 +1108,7 @@ fn outcome(case: &Value, facts: &FactSet, separator: &str) -> String {
 
 /// The slices that the diagram of a rule draws: those of `must_be_acyclic` or
 /// `must_be_independent` (SPEC 4.17).
-fn diagram_slices(rule: &Rule) -> Option<&[RawPattern]> {
+fn diagram_slices(rule: &Rule) -> Option<&[Slice]> {
     match &rule.constraint {
         Constraint::MustBeAcyclic(slices) => slices.as_deref(),
         Constraint::MustBeIndependent(slices)
@@ -1174,6 +1205,14 @@ fn case_reference() -> String {
             "Paths are printed with the separator `{separator}`.\n\n"
         ));
         text.push_str(&facts_table(&facts, separator));
+        if !facts.closed.is_empty() {
+            let closed: Vec<String> = facts
+                .closed
+                .iter()
+                .map(|pattern| format!("`{}`", join(pattern, separator)))
+                .collect();
+            text.push_str(&format!("\nClosed patterns: {}.\n", closed.join(", ")));
+        }
         text.push_str(&lines_table(&facts, separator));
         text.push_str(&files_table(&facts, separator));
         text.push_str(&declarations_table(&facts, separator));

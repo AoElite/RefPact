@@ -75,6 +75,7 @@ function open(ts: Compiler, configFile: string, files: ComponentFiles | undefine
       .getSourceFiles()
       .filter((file) => !program.isSourceFileDefaultLibrary(file) && !program.isSourceFileFromExternalLibrary(file))
       .map((file) => file.fileName),
+    allFiles: program.getSourceFiles().map((file) => file.fileName),
     sourceFile: (file) => program.getSourceFile(file) as unknown as SourceFile | undefined,
     // The program holds its syntax trees for as long as it lives.
     forgetSourceFiles() {},
@@ -110,6 +111,7 @@ function open(ts: Compiler, configFile: string, files: ComponentFiles | undefine
       }
       return found;
     },
+    hasExportAssignment: (module) => (native(module).exports as ReadonlyMap<string, unknown> | undefined)?.has(EXPORT_ASSIGNMENT) === true,
   };
 }
 
@@ -148,6 +150,8 @@ class PackageFiles {
 const keptFiles = new Map<string, PackageFiles>();
 /** How many sets of options have their files kept. A process seldom loads more. */
 const KEPT_OPTIONS = 4;
+/** The name that the compiler gives to `export =` in the exports of a module. */
+const EXPORT_ASSIGNMENT = "export=";
 
 /**
  * The kept files for these options. The options decide how a file is parsed and bound, so

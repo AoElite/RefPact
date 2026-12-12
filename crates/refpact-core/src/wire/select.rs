@@ -8,40 +8,43 @@ use std::collections::HashMap;
 use super::json;
 use crate::check::{Check, Checker, Scope, Setup};
 use crate::error::Role;
+use crate::graph::Slices;
 use crate::item_check::{ItemCheck, ItemChecker, ItemScope};
 use crate::items;
-use crate::model::{RawPattern, Targets};
+use crate::model::{RawPattern, Slice, Targets};
 use crate::pattern::Pattern;
 use crate::rule::Items;
 use crate::violation::Violation;
 
 /// The check of `select`. It finds no violation, and keeps what the rule sees as JSON text.
 pub(super) struct Selection {
-    /// Lists of targets. The answer marks the first path of each reference that a list
-    /// matches.
-    pub(super) targets: Vec<Targets>,
-    /// Lists of unit patterns. The answer has the units that each list matches.
-    pub(super) units: Vec<Vec<RawPattern>>,
+    lists: Lists,
     /// The filters of a rule about items.
     pub(super) items: Option<Items>,
     answer: RefCell<String>,
 }
 
+/// The lists of patterns that a check of a binding names.
+pub(super) struct Lists {
+    /// Lists of targets. The answer marks the first path of each reference that a list
+    /// matches.
+    pub(super) targets: Vec<Targets>,
+    /// Lists of unit patterns. The answer has the units that each list matches.
+    pub(super) units: Vec<Vec<RawPattern>>,
+    /// Lists of slices. They are checked here, and the request `graph` gives their graph.
+    pub(super) slices: Vec<Vec<Slice>>,
+}
+
 /// The valid patterns of a selection.
-struct Lists {
+struct ValidLists {
     targets: Vec<Vec<Pattern>>,
     units: Vec<Vec<Pattern>>,
 }
 
 impl Selection {
-    pub(super) fn new(
-        targets: Vec<Targets>,
-        units: Vec<Vec<RawPattern>>,
-        items: Option<Items>,
-    ) -> Selection {
+    pub(super) fn new(lists: Lists, items: Option<Items>) -> Selection {
         Selection {
-            targets,
-            units,
+            lists,
             items,
             answer: RefCell::new(String::new()),
         }
@@ -52,19 +55,25 @@ impl Selection {
         self.answer.take()
     }
 
-    fn lists(&self, setup: &mut Setup<'_>) -> Lists {
-        Lists {
+    fn lists(&self, setup: &mut Setup<'_>) -> ValidLists {
+        let valid = ValidLists {
             targets: self
+                .lists
                 .targets
                 .iter()
                 .map(|targets| setup.targets(targets))
                 .collect(),
             units: self
+                .lists
                 .units
                 .iter()
                 .map(|units| setup.units(units, Role::Place))
                 .collect(),
+        };
+        for slices in &self.lists.slices {
+            setup.slices(slices);
         }
+        valid
     }
 }
 
@@ -100,14 +109,17 @@ pub(super) struct GraphAnswer {
     /// The tangles of the graph, and not its edges: a check that does not use the tangles
     /// does not pay for their search.
     tangles: bool,
+    /// The slices of the graph of the subjects. `None`: each subject is a node.
+    slices: Option<Vec<Slice>>,
     answer: RefCell<String>,
 }
 
 impl GraphAnswer {
-    pub(super) fn new(subjects: bool, tangles: bool) -> GraphAnswer {
+    pub(super) fn new(subjects: bool, tangles: bool, slices: Option<Vec<Slice>>) -> GraphAnswer {
         GraphAnswer {
-            subjects,
+            subjects: subjects || slices.is_some(),
             tangles,
+            slices,
             answer: RefCell::new(String::new()),
         }
     }
@@ -119,21 +131,23 @@ impl GraphAnswer {
 }
 
 impl Check for GraphAnswer {
-    fn prepare<'c>(&'c self, _: &mut Setup<'_>) -> Box<dyn Checker + 'c> {
+    fn prepare<'c>(&'c self, setup: &mut Setup<'_>) -> Box<dyn Checker + 'c> {
+        let slices = self.slices.as_ref().map(|slices| setup.slices(slices));
         Box::new(move |scope: &Scope<'_>| -> Vec<Violation> {
-            *self.answer.borrow_mut() = graph_text(scope, self.subjects, self.tangles);
+            *self.answer.borrow_mut() =
+                graph_text(scope, self.subjects, self.tangles, slices.as_ref());
             Vec::new()
         })
     }
 }
 
 /// `{ ok: true, nodes, edges }`, or with `tangles` `{ ok: true, tangles }`. `nodes` has the
-/// unit of each node of the graph of the subjects; a node of the unit graph is its unit, so
-/// that graph has no `nodes`. An edge is `[to, fact, path]`, with the place of its path in
-/// the paths of the fact.
-fn graph_text(scope: &Scope, subjects: bool, tangles: bool) -> String {
+/// unit of each node of the graph of the subjects, or with slices the path of each node; a
+/// node of the unit graph is its unit, so that graph has no `nodes`. An edge is
+/// `[to, fact, path]`, with the place of its path in the paths of the fact.
+fn graph_text(scope: &Scope, subjects: bool, tangles: bool, slices: Option<&Slices>) -> String {
     let graph = if subjects {
-        scope.subject_graph(None)
+        scope.subject_graph(slices)
     } else {
         scope.unit_graph()
     };
@@ -162,7 +176,23 @@ fn graph_text(scope: &Scope, subjects: bool, tangles: bool) -> String {
         text.push_str("]}");
         return text;
     }
-    if subjects {
+    if slices.is_some() {
+        text.push_str(r#""nodes":["#);
+        for node in 0..graph.len() {
+            if node > 0 {
+                text.push(',');
+            }
+            text.push('[');
+            for (index, segment) in graph.node(node).iter().enumerate() {
+                if index > 0 {
+                    text.push(',');
+                }
+                json::write_string(segment, &mut text);
+            }
+            text.push(']');
+        }
+        text.push_str("],");
+    } else if subjects {
         text.push_str(r#""nodes":["#);
         let units = (0..graph.len()).map(|node| {
             scope
@@ -215,7 +245,7 @@ fn numbers(text: &mut String, items: impl Iterator<Item = usize>) {
 
 /// `{ ok: true, subjects, units, references, markers, declarations, items }`, by number and
 /// position. The text is written directly: a large fact set has many references.
-fn text(scope: &Scope, lists: &Lists, items: Option<&ItemScope>) -> String {
+fn text(scope: &Scope, lists: &ValidLists, items: Option<&ItemScope>) -> String {
     let facts = scope.facts();
     let mut text = String::from(r#"{"ok":true,"subjects":["#);
     numbers(&mut text, scope.subjects());

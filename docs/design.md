@@ -57,9 +57,9 @@ The layers above are held in place by tests of this repository:
   loads the package. The core imports nothing but the core, except its loader, `wasm.ts`,
   which reads the module file and nothing else. Only the two backends, `native.ts` and `classic.ts`, import a
   compiler package, and only `compiler.ts` imports them. Only the project loader (`project.ts`),
-  the component files (`components.ts`), the baseline, the diagram file (`diagram.ts`), the
-  reader of the dependencies (`dependencies.ts`) and the loader of the core read the file
-  system.
+  its file reads (`disk.ts`, which notes each path for the kept facts), the kept facts
+  (`cache.ts`), the load in a process of Node (`node.ts`, `node-child.ts`), the baseline, the
+  diagram file (`diagram.ts`) and the loader of the core read the file system.
 
 Both also use the newer rule forms. The parts of the core form no cycle, and the TypeScript
 source has no import cycle when

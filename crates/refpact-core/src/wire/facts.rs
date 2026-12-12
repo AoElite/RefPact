@@ -84,6 +84,7 @@ pub(super) fn fact_set(reader: &mut Reader<'_>) -> Read<FactSet> {
                 )?;
             }
             "items" => items = Some(at("items", paths(reader))?),
+            "closed" => set.closed = at("closed", optional_list(reader, strings))?,
             "kinds" => kinds = Some(at("kinds", strings(reader))?),
             "markers" => markers = Some(at("markers", strings(reader))?),
             "tags" => tags = Some(at("tags", strings(reader))?),

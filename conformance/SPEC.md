@@ -61,6 +61,7 @@ FactSet {
   relations      all relations this front end can produce
   modifiers      all modifiers of declarations this front end can produce
   properties     the names of all properties of references this front end can produce
+  closed         patterns outside the units for which `items` holds every path that they match (section 5.1); may be empty
   attached_prefixes   segments that reports print without a separator, by prefix
   hidden_prefixes     prefixes that reports leave out of the first segment
 }
@@ -141,7 +142,7 @@ segments are joined with `separator`. A segment after the first that starts with
 `hidden_prefixes` that it starts with. Both lists are empty unless the front end gives them.
 The TypeScript front end gives `["#"]` and `["npm:"]`, with the separator `/`: the path
 `["npm:lodash", "fp", "#map"]` prints as `lodash/fp#map`. Errors (section 5) print the
-patterns of a rule joined with `separator` only.
+patterns of a rule in the path format too, so that the text is the pattern as it was written.
 
 ## 4. Rules
 
@@ -155,9 +156,9 @@ Rule {
     must_not_use      { any_of [pattern], unverified [pattern] }
     must_only_use     { any_of [pattern], unverified [pattern] }
     must_not_contain  [marker]
-    must_be_acyclic   { slices: none | [pattern] }
-    must_be_independent     { slices: [pattern] }
-    must_only_be_entered_through { slices: [pattern], entries: [pattern] }
+    must_be_acyclic   { slices: none | [slice] }
+    must_be_independent     { slices: [slice] }
+    must_only_be_entered_through { slices: [slice], entries: [pattern] }
     must_be_used
     must_not_reach          { any_of [pattern], unverified [pattern] }
     must_be_reachable_from  { roots: [pattern] }
@@ -250,10 +251,16 @@ settings do not apply.
 The rule builds a graph and reports its cycles.
 
 **Nodes.** Without `slices`, each selected unit is a node, and the path of the node is the
-path of the unit. With `slices`, the *slice* of a unit is the shortest prefix of its path that
-matches at least one slice pattern exactly. Each slice of a selected unit is a node, and the
-path of the node is that prefix. A selected unit without a slice belongs to no node. Nodes
-are ordered by the first unit of `units` that belongs to them.
+path of the unit. With `slices`, each entry of the list is a *slice pattern*, or a *named
+slice*: a name and a list of slice patterns. Take the shortest prefix of the path of a unit
+that matches at least one slice pattern exactly, of any entry. The first entry of the list
+that has a pattern that matches this prefix gives the *slice* of the unit. For a slice
+pattern, the path of the slice is the prefix, so each prefix that the pattern matches is a
+slice of its own. For a named slice, the path of the slice is the one segment `name`, so all
+that its patterns match is one slice. Each slice of a selected unit is a node, and the path
+of the node is the path of the slice; slices with the same path are one node. A selected
+unit without a slice belongs to no node. Nodes are ordered by the first unit of `units` that
+belongs to them.
 
 **Edges.** A reference fact gives an edge for each path `P` in `[target, aliases...]` when
 checks 1 to 4 of section 4.2 are true and the following holds. `P` has an owner. The owner of
@@ -530,7 +537,7 @@ the path of a selected declaration.
 
 **Arguments.** A check reports the errors of its arguments as the built-in constraints do
 (section 5): targets as `must_not_use` does (checks 7 to 9), unit patterns as `must_be_in`
-does, slice patterns as `must_be_acyclic` does, and markers, item kinds, visibilities,
+does, slices as `must_be_acyclic` does, and markers, item kinds, visibilities,
 relations, modifiers and the globs of names as section 5.1 has them.
 
 **Graphs.** A check may use the graphs of this specification: the graph of the nodes of
@@ -679,11 +686,13 @@ Then the rule:
 | 6 | checks 2 to 5 gave no error, and no unit is selected | `no-subjects` | | |
 | 7 | (uses) no pattern in either list | `empty-list` | `target` | |
 | 8 | (uses) a pattern of `any_of` is invalid | `invalid-pattern` | `target` | pattern |
-| 8 | (uses) a pattern of `any_of` is internal and not grounded | `pattern-matches-nothing` | `target` | pattern |
+| 8 | (uses) a pattern of `any_of` is checked and not grounded (section 5.1) | `pattern-matches-nothing` | `target` | pattern |
 | 9 | (uses) a pattern of `unverified` is invalid | `invalid-pattern` | `unverified-target` | pattern |
 | 7 | (`must_not_contain`) the list is `[]` | `empty-list` | `marker` | |
 | 8 | (`must_not_contain`) a marker is not in the fact set's `markers` | `unknown-marker` | `marker` | marker |
 | 7 | (`must_be_acyclic`) `slices` is `[]` | `empty-list` | `slice` | |
+| 8 | (`must_be_acyclic`) a named slice has an empty name | `empty-name` | `slice` | |
+| 8 | (`must_be_acyclic`) a named slice has no pattern | `empty-list` | `slice` | |
 | 8 | (`must_be_acyclic`) a slice pattern is invalid | `invalid-pattern` | `slice` | pattern |
 | 8 | (`must_be_acyclic`) a slice pattern matches no prefix of any unit exactly | `pattern-matches-nothing` | `slice` | pattern |
 | 9 | (`must_be_acyclic`) checks 1 to 8 gave no error, and fewer than two nodes exist | `too-few-nodes` | | |
@@ -713,7 +722,7 @@ Then the rule:
 | 11 | (`items`, `have`) the relation is not in the fact set's `relations` | `unknown-relation` | `relation` | relation |
 | 11 | (`items`, `have`) `any_of` is `[]` | `empty-list` | `required` | |
 | 11 | (`items`, `have`) a pattern is invalid | `invalid-pattern` | `required` | pattern |
-| 11 | (`items`, `have`) a pattern is internal and not grounded (section 5.1) | `pattern-matches-nothing` | `required` | pattern |
+| 11 | (`items`, `have`) a pattern is checked and not grounded (section 5.1) | `pattern-matches-nothing` | `required` | pattern |
 | 11 | (`items`, `have_modifier`) the list is `[]` | `empty-list` | `required-modifier` | |
 | 11 | (`items`, `have_modifier`) a modifier is not in the fact set's `modifiers` | `unknown-modifier` | `required-modifier` | modifier |
 | 11 | (`items`, `not_use` or `only_use`) the checks 7 to 9 of the uses | | `target` or `unverified-target` | |
@@ -736,13 +745,16 @@ Then the rule:
 | 13 | an exception of a `from` matches no unit | `pattern-matches-nothing` | `exemption-exception` | pattern |
 | 13 | an exemption has `to: []` | `empty-list` | `exemption-to` | |
 | 13 | a `to` pattern is invalid | `invalid-pattern` | `exemption-to` | pattern |
-| 13 | a `to` pattern is internal and not grounded (section 5.1) | `pattern-matches-nothing` | `exemption-to` | pattern |
+| 13 | a `to` pattern is checked and not grounded (section 5.1) | `pattern-matches-nothing` | `exemption-to` | pattern |
 | 14 | checks 1 to 13 gave no error, and an exemption is not used | `unused-exemption` | `exemption` | the exemption |
 
 A rule has one constraint, so only the checks of one constraint apply; the numbers 7 to 11
 order the checks of one constraint. A glob of `be_named` need not match an existing name: it
 says what a name must look like. "(uses)" means
 `must_not_use`, `must_only_use` and `must_not_reach`, which have the same checks.
+Check 8 runs for each entry of `slices` in order, and for a named slice first on its name,
+then on its list, and then on each of its patterns: a slice pattern is checked in the same
+way in a named slice and outside one.
 `must_be_independent` has the checks of `must_be_acyclic`; its `slices` are never `none`,
 and its nodes are the slices of the selected units. `must_be_used` has no check of its own.
 
@@ -760,9 +772,10 @@ that selects only roots cannot fail.
 Every pattern is checked on its own. A list with one good pattern and one that matches nothing
 is an error. This is the property that stops a longer list from silently weakening a rule.
 
-### 5.1 Internal and grounded target patterns
+### 5.1 Target patterns that are checked for existence
 
-The core can check that a target exists only for targets inside the analysed project.
+The core can check that a target exists only where the fact set says what exists: inside the
+analysed project, and outside it under the patterns of `closed`.
 
 - A target pattern is *internal* when its first segment has no `*` and is equal to the first
   segment of at least one unit.
@@ -771,10 +784,31 @@ The core can check that a target exists only for targets inside the analysed pro
   - some item path is equal to the first `k` segments of the pattern, these `k` segments have
     no `*`, and the pattern has more than `k` segments. (The pattern names something inside a
     known item. The fact set does not list what items contain.)
+- A target pattern that is not internal is *closed* by a pattern `Q` of `closed`:
+  - when `Q` ends with `**`: let `P` be the prefix of the target pattern before the first
+    segment after the first that starts with any prefix of `attached_prefixes`. `Q` closes the
+    pattern when `Q` matches `P` exactly, each segment read as text; the pattern is *grounded*
+    for `Q` when `P` matches within the corresponding prefix (before `attached_prefixes`) of
+    at least one path of `items`.
+  - otherwise, for `Q` with `k` segments: when the target pattern has at least `k` segments,
+    none of its first `k` segments is `**`, and `Q` matches these `k` segments exactly, each
+    read as text. (A `*` of `Q` then stands for everything that a `*` of the segment can be,
+    so `Q` matches every path that the `k` segments match.) The pattern is then *grounded* for
+    `Q` when its first `k` segments match the first `k` segments of at least one path of
+    `items`.
+  A pattern that several patterns of `closed` close must be grounded for each of them.
+- A pattern is *checked* when it is internal or closed.
 
-Patterns that are not internal (for example `std::fs`) are not checked. Patterns in
-`unverified` are not checked. `unverified` exists for internal names that the front end cannot
-see, such as items that a macro generates.
+A front end puts a pattern in `closed` only when `items` holds every path that the pattern
+matches. The TypeScript front end gives `["node:*", "**"]`, with each module of Node as an
+item, and `["npm:lodash", "#*"]` for a package whose exports the compiler lists.
+`["node:gone"]`, `["node:fs", "promsies"]`, and `["npm:lodash", "#gone"]` are then errors,
+while `["node:fs", "#gone"]` is checked only when `["node:fs", "#*"]` is also in `closed`.
+`["npm:lodash", "fp"]` is a subpath that no closed pattern matches, so it is not checked.
+
+Patterns that are not checked (for example `std::fs`) can name nothing without an error.
+Patterns in `unverified` are not checked. `unverified` exists for names that the front end
+cannot see, such as items that a macro generates.
 
 ## 6. JSON encoding of the cases
 
@@ -793,7 +827,9 @@ Each file in `cases/` is one object:
 - A path or a pattern is a string, which is split at the file's `separator`, or an array of
   segments, which is used as it is. Arrays allow segments that contain the separator, and
   allow invalid patterns to be written.
-- In `facts`, the keys `unit_lines`, `unit_files`, `items`, `kinds`, `markers`, `tags` default to `[]`.
+- A slice is a pattern, which is a slice pattern, or `{ "name": "...", "patterns": [pattern, ...] }`,
+  which is a named slice (section 4.5).
+- In `facts`, the keys `unit_lines`, `unit_files`, `items`, `closed`, `kinds`, `markers`, `tags` default to `[]`.
 - In `facts`, `declarations`, `item_kinds`, `member_kinds`, `visibilities`, `relations`, `modifiers` and
   `properties` default to `[]`. A declaration is `{ "path", "name", "unit", "file", "line", "column",
   "end_line", "tags", "kind", "visibility", "relations", "modifiers" }`; `column` defaults to
@@ -814,9 +850,9 @@ Each file in `cases/` is one object:
     "must_not_use": { "any_of": [...], "unverified": [...] }   (each key optional)
     "must_only_use": { "any_of": [...], "unverified": [...] }  (each key optional)
     "must_not_contain": [marker, ...]
-    "must_be_acyclic": { "slices": [pattern, ...] }            (the key is optional)
-    "must_be_independent": { "slices": [pattern, ...] }
-    "must_only_be_entered_through": { "slices": [pattern, ...], "entries": [pattern, ...] }
+    "must_be_acyclic": { "slices": [slice, ...] }              (the key is optional)
+    "must_be_independent": { "slices": [slice, ...] }
+    "must_only_be_entered_through": { "slices": [slice, ...], "entries": [pattern, ...] }
     "must_be_used": {}
     "must_not_reach": { "any_of": [...], "unverified": [...] } (each key optional)
     "must_be_reachable_from": { "roots": [pattern, ...] }
@@ -959,19 +995,20 @@ answers. The crate `refpact-core` answers them in `wire::Session`, and the crate
 the model above, with two changes: a path or a pattern is a list of segments, never joined
 text, and a key of more than one word is written in camelCase, as `itemKinds`, `ignoreTags`
 and `anyOf`. A tagged value names its form in `type`, in the words of section 4 joined with
-`-`: `{ "type": "must-not-use", "targets": { "anyOf": [...], "unverified": [...] } }`.
+`-`: `{ "type": "must-not-use", "targets": { "anyOf": [...], "unverified": [...] } }`. A slice
+is a slice pattern, or the named slice `{ "name": "...", "patterns": [pattern, ...] }`.
 
 A request is an object with `op`. A fact set is sent once and gets a *handle*. Each rule then
 names the handle, so that a large fact set crosses the boundary once and not for each rule.
 
 | `op` | Other keys | Answer |
 |---|---|---|
-| `version` | | `{ version }`, the version of this format: 1 |
+| `version` | | `{ version }`, the version of this format: 2 |
 | `load-facts` | `facts` | `{ handle }` |
 | `drop-facts` | `handle` | `{}` |
 | `evaluate` | `handle`, `rule` | `{ ok: true, violations }` or `{ ok: false, errors }` |
 | `select` | `handle`, `rule` with a `custom` constraint or a `custom` demand | `{ ok: true, subjects, units, references, markers, declarations, items }` or `{ ok: false, errors }` |
-| `graph` | `handle`, `rule` as for `select`, `subjects`, `tangles` | `{ ok: true, nodes, edges }`, `{ ok: true, tangles }` or `{ ok: false, errors }` |
+| `graph` | `handle`, `rule` as for `select`, `subjects`, `tangles`, `slices` | `{ ok: true, nodes, edges }`, `{ ok: true, tangles }` or `{ ok: false, errors }` |
 | `diagram` | `handle`, `rule`, `slices`, `layers`, `format` | `{ ok: true, text }` or `{ ok: false, errors }` |
 | `diagram-format` | `file` (the name of a diagram file) | `{ format }`, or `{ message }` when the name gives no format |
 | `render-stale-diagram` | `rule` (the name), `file` (the name of the diagram file) | `{ text }` |
@@ -1007,10 +1044,12 @@ names the handle, so that a large fact set crosses the boundary once and not for
 - Keys that the core does not know are ignored.
 
 `select` evaluates a rule whose constraint is a check of the binding (section 4.15):
-`{ "type": "custom", "targets": [targets...], "units": [[pattern...]...] }`. Both lists may be
-absent. Each entry of `targets` is `{ anyOf, unverified }`, and the core checks it as the
+`{ "type": "custom", "targets": [targets...], "units": [[pattern...]...], "slices": [[slice...]...] }`.
+Each list may be absent. Each entry of `targets` is `{ anyOf, unverified }`, and the core checks it as the
 targets of `must_not_use`. Each entry of `units` is a list of unit patterns, and the core
-checks it as the places of `must_be_in`, with the role `place`. The rule may also be a rule
+checks it as the places of `must_be_in`, with the role `place`. Each entry of `slices` is a
+list of slices, and the core checks it as the slices of `must_be_acyclic` (check 8); the
+request `graph` gives the graph of such a list. The rule may also be a rule
 about items whose `must` is such a check; the core then checks the filters first.
 
 The answer has what the rule sees, by position in the fact set:
@@ -1037,10 +1076,13 @@ The binding finds the violations, and renders and baselines them with the reques
 references that the rule sees: `{ ok: true, nodes, edges }`, or `{ ok: true, tangles }` when
 `tangles` is `true`, so that the tangles are searched only for a check that uses them. The graph is the unit
 graph (section 4.8), where the node of a unit is its number. When `subjects` is `true`, it
-is the graph of section 4.5 without slices, with one node for each subject. A binding asks
-for a graph only when its check uses it.
+is the graph of section 4.5 without slices, with one node for each subject. With `slices`, a
+list of slices, it is the graph of section 4.5 with these slices, and `subjects` is not
+read; the errors of the slices are those of check 8. A binding asks for a graph only when
+its check uses it.
 
-- `nodes`: for the graph of the subjects, the unit of each node. Absent for the unit graph.
+- `nodes`: for the graph of the subjects, the unit of each node. For a graph with slices,
+  the path of each node. Absent for the unit graph.
 - `edges`: for each node, its edges in their order. An edge is `[to, fact, path]`: the node
   that it leads to, its witness, and the place of the path of the edge in
   `[target, aliases...]`.

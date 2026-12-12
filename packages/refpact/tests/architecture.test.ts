@@ -65,13 +65,24 @@ it("the tests use the package through its entry", () => {
     .mustNotImport(anyOf("src/**"))
     .ignoringImport(anyOf("tests/**"), anyOf("src/index.ts", "src/core/index.ts"))
     .ignoringImport(anyOf("tests/planted.test.ts", "tests/loading.test.ts"), anyOf("src/frontend/checks.ts"))
-    .ignoringImport(anyOf("tests/loading.test.ts"), anyOf("src/frontend/project.ts"))
+    .ignoringImport(anyOf("tests/loading.test.ts"), anyOf("src/frontend/project.ts", "src/frontend/node.ts"))
     .check(self);
 });
 
-it("only the project loader, the component files, the baseline, the diagram file, the dependencies and the loader of the core read the file system", () => {
-  rule("only the project loader, the component files, the baseline, the diagram file, the dependencies and the loader of the core read the file system")
-    .files(anyOf("src/**").except("src/frontend/project.ts", "src/frontend/components.ts", "src/baseline.ts", "src/diagram.ts", "src/frontend/dependencies.ts", "src/core/wasm.ts"))
+it("only the project loader, its file reads, the kept facts, the load in Node, the baseline, the diagram file and the loader of the core read the file system", () => {
+  rule("only the project loader, its file reads, the kept facts, the load in Node, the baseline, the diagram file and the loader of the core read the file system")
+    .files(
+      anyOf("src/**").except(
+        "src/frontend/project.ts",
+        "src/frontend/disk.ts",
+        "src/frontend/cache.ts",
+        "src/frontend/node.ts",
+        "src/frontend/node-child.ts",
+        "src/baseline.ts",
+        "src/diagram.ts",
+        "src/core/wasm.ts",
+      ),
+    )
     .mustNotImport(anyOf(pkg("node:fs"), pkg("node:child_process")))
     .check(self);
 });
@@ -102,9 +113,14 @@ it("the core reaches no compiler", () => {
   rule("the core reaches no compiler").files(anyOf("src/core/**")).mustNotReach(anyOf(...COMPILER_PACKAGES)).check(self);
 });
 
+// `node-child.ts` is the program of the process that loads a project for another runtime: it
+// is started, not imported.
 it("every source file is imported and reachable from the entry", () => {
-  rule("every source file is imported").files(anyOf("src/**").except("src/index.ts")).mustBeImported().check(self);
-  rule("every source file is reachable from the entry").files(anyOf("src/**")).mustBeReachableFrom(anyOf("src/index.ts")).check(self);
+  rule("every source file is imported").files(anyOf("src/**").except("src/index.ts", "src/frontend/node-child.ts")).mustBeImported().check(self);
+  rule("every source file is reachable from the entry")
+    .files(anyOf("src/**"))
+    .mustBeReachableFrom(anyOf("src/index.ts", "src/frontend/node-child.ts"))
+    .check(self);
 });
 
 it("the source imports only packages that package.json declares", () => {

@@ -44,6 +44,8 @@ export {
   pkg,
   rule,
   ScopedRule,
+  slice,
+  Slices,
   Targets,
   unverified,
 } from "./rules.ts";

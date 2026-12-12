@@ -6,8 +6,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use refpact::core::{Constraint, End, RawPattern, Targets};
 use refpact::{
-    all, all_except, any_of, rule, Check, Checker, Crate, Detail, ErrorCode, Role, Scope, Setup,
-    Violation,
+    all, all_except, any_of, rule, slice, Check, Checker, Crate, Detail, ErrorCode, Role, Scope,
+    Setup, Slices, Violation,
 };
 
 static APP: LazyLock<Crate> = LazyLock::new(|| {
@@ -45,11 +45,11 @@ fn patterns(list: &[&str]) -> Vec<RawPattern> {
 }
 
 /// `must_be_acyclic` and `must_be_acyclic_between`, from the graph of the subjects.
-struct Acyclic(Option<Vec<RawPattern>>);
+struct Acyclic(Option<Slices>);
 
 impl Check for Acyclic {
     fn prepare<'c>(&'c self, setup: &mut Setup<'_>) -> Box<dyn Checker + 'c> {
-        let slices = self.0.as_ref().map(|slices| setup.slices(slices));
+        let slices = self.0.as_ref().map(|slices| setup.slices(slices.as_ref()));
         if !setup.has_errors() && setup.nodes(slices.as_ref()).len() < 2 {
             setup.error(ErrorCode::TooFewNodes, None, None);
         }
@@ -125,7 +125,7 @@ fn the_graph_of_the_subjects_gives_the_cycles_of_the_built_in_rule() {
     let slices = || any_of(["crate::*"]);
     let own = rule("no cycles")
         .modules(all_except(["crate"]))
-        .must_meet(Acyclic(Some(patterns(&["crate::*"]))))
+        .must_meet(Acyclic(Some(slices().into())))
         .evaluate(&APP)
         .unwrap();
     let built_in = rule("no cycles")
@@ -136,11 +136,37 @@ fn the_graph_of_the_subjects_gives_the_cycles_of_the_built_in_rule() {
     assert_eq!(own, built_in);
     assert_eq!(own.len(), 1);
 
+    // A slice with a name joins `crate::a` and `crate::b` in one node, whose path is the name.
+    let named = || any_of(["crate::c"]).and_slice("ab", ["crate::a", "crate::b"]);
+    let own = rule("no cycles")
+        .modules(all_except(["crate"]))
+        .must_meet(Acyclic(Some(named())))
+        .evaluate(&APP)
+        .unwrap();
+    let built_in = rule("no cycles")
+        .modules(all_except(["crate"]))
+        .must_be_acyclic_between(named())
+        .evaluate(&APP)
+        .unwrap();
+    assert_eq!(own, built_in);
+    let report = rule("no cycles")
+        .modules(all_except(["crate"]))
+        .must_be_acyclic_between(
+            slice("ab", ["crate::a", "crate::b"]).and_slice("rest", ["crate::c", "crate::d"]),
+        )
+        .verify(&APP)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        report.contains("ab -> rest") && report.contains("rest -> ab"),
+        "{report}"
+    );
+
     // The errors of the slices and of the nodes are those of the built-in rule.
     let errors = |modules: refpact::Modules, slices: &[&str]| {
         let own = rule("no cycles")
             .modules(modules.clone())
-            .must_meet(Acyclic(Some(patterns(slices))))
+            .must_meet(Acyclic(Some(any_of(slices).into())))
             .evaluate(&APP)
             .unwrap_err();
         let built_in = rule("no cycles")

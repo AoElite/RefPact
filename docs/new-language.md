@@ -57,6 +57,9 @@ is, how a path is written, and which kinds of reference exist. The core needs:
   them, so a new property needs no change of the core.
 - **Items.** The paths of the named things inside units, so that a pattern that names an item
   is known to exist.
+- **Closed patterns** (optional). Patterns of paths outside the units for which the items
+  hold every path that they match, such as all exports of one package. A target that such a
+  pattern covers is then checked for existence too (SPEC section 5.1).
 - **Vocabulary.** All kinds, markers and tags that the front end can produce, also those that
   the project does not use. The core checks every rule against these lists, so a typo in a
   rule is an error and not a rule that cannot fail.
@@ -98,6 +101,7 @@ words of the language where they differ: Rust code *uses* a module, and TypeScri
 | `must-not-contain` | `must_not_contain` | `mustNotContain` |
 | `must-be-acyclic` | `must_be_acyclic`, `must_be_acyclic_between` | `mustBeAcyclic`, `mustBeAcyclicBetween` |
 | `must-be-independent` | `must_be_independent_between` | `mustBeIndependentBetween` |
+| a named slice, in the `slices` of a rule | `slice(..)`, `and_slice(..)` | `slice(..)`, `andSlice(..)` |
 | `must-only-be-entered-through` | `must_only_be_entered_through` | `mustOnlyBeEnteredThrough` |
 | `must-be-used` | `must_be_used` | `mustBeImported` |
 | `must-not-reach` | `must_not_reach` | `mustNotReach` |
@@ -133,9 +137,10 @@ TypeScript rules about `package.json` work this way: they read the references th
 `package.json` files give, which are facts like the imports.
 
 A function of the binding cannot match a pattern of the core. The binding sends the lists
-of patterns that the function needs with the request, as `targets` and `units`. The core
-checks them, and the answer has what each list matches: the path of each reference, and the
-units. The demand of a rule about items can be such a function too. The answer then has the
+of patterns that the function needs with the request, as `targets`, `units` and `slices`.
+The core checks them, and the answer has what each list matches: the path of each reference,
+and the units. The request `graph` gives the graphs of what the rule sees, with a list of
+slices as the nodes when the function asks for it. The demand of a rule about items can be such a function too. The answer then has the
 items that the filters of the rule select.
 
 A check fails the test with the text of the core: `render-violations` for violations,

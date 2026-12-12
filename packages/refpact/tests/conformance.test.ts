@@ -24,6 +24,7 @@ import {
   type Path,
   type Rule,
   type Severity,
+  type Slice,
   type StaleEntry,
   type Targets,
   type Step,
@@ -40,7 +41,7 @@ function pathEquals(a: Path, b: Path): boolean {
 }
 
 /** The number of cases the directory holds. A harness that runs fewer cases must fail. */
-const EXPECTED_CASES = 326;
+const EXPECTED_CASES = 335;
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = { [key: string]: Json };
@@ -108,6 +109,15 @@ function paths(value: Json | undefined, separator: string): string[][] {
   return list(value, "paths").map((entry) => path(entry, separator));
 }
 
+/** The slices of a case: each entry is a slice pattern, or a named slice `{ name, patterns }`. */
+function slices(value: Json | undefined, separator: string): Slice[] {
+  return list(value, "slices").map((entry) =>
+    entry !== null && typeof entry === "object" && !Array.isArray(entry)
+      ? { name: string(entry["name"], "name"), patterns: paths(entry["patterns"], separator) }
+      : path(entry, separator),
+  );
+}
+
 function certainty(value: Json | undefined): Certainty {
   if (value === undefined || value === "exact") {
     return "exact";
@@ -156,6 +166,7 @@ function factSet(json: JsonObject, separator: string): FactSet {
     unitLines: list(json["unit_lines"], "unit_lines").map((lines) => number(lines, "unit_lines")),
     unitFiles: strings(json["unit_files"], "unit_files"),
     items: paths(json["items"], separator),
+    closed: paths(json["closed"], separator),
     kinds: strings(json["kinds"], "kinds"),
     markers: strings(json["markers"], "markers"),
     tags: strings(json["tags"], "tags"),
@@ -296,18 +307,18 @@ function rule(json: JsonObject, separator: string): Rule {
       constraint = { type: "must-not-contain", markers: strings(value, key) };
       break;
     case "must_be_acyclic": {
-      const slices = object(value, key)["slices"];
-      constraint = { type: "must-be-acyclic", ...(slices !== undefined && { slices: paths(slices, separator) }) };
+      const given = object(value, key)["slices"];
+      constraint = { type: "must-be-acyclic", ...(given !== undefined && { slices: slices(given, separator) }) };
       break;
     }
     case "must_be_independent":
-      constraint = { type: "must-be-independent", slices: paths(object(value, key)["slices"], separator) };
+      constraint = { type: "must-be-independent", slices: slices(object(value, key)["slices"], separator) };
       break;
     case "must_only_be_entered_through": {
       const entered = object(value, key);
       constraint = {
         type: "must-only-be-entered-through",
-        slices: paths(entered["slices"], separator),
+        slices: slices(entered["slices"], separator),
         entries: paths(entered["entries"], separator),
       };
       break;

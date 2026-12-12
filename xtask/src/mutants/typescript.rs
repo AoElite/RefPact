@@ -231,9 +231,9 @@ impl TypeScript {
         }
     }
 
-    /// Sends one request to a Vitest process. Gives the outcome, and the failures of each test
-    /// file.
-    fn ask(server: &mut Server, request: &Value) -> (Outcome, HashMap<String, Vec<String>>) {
+    /// Sends one request to a Vitest process. Gives the outcome, the failures of each test
+    /// file, and whether Vitest reported any unhandled error.
+    fn ask(server: &mut Server, request: &Value) -> (Outcome, HashMap<String, Vec<String>>, bool) {
         let stdin = server.stdin.as_mut().expect("the process is open");
         writeln!(stdin, "{request}")
             .and_then(|()| stdin.flush())
@@ -259,13 +259,17 @@ impl TypeScript {
             if let Some(answer) = line.strip_prefix("@@result ") {
                 let answer: Value = serde_json::from_str(answer).expect("an answer in JSON");
                 let failed: BTreeSet<String> = strings(&answer["failed"]).into_iter().collect();
-                let by_file = answer["byFile"]
+                let by_file: HashMap<String, Vec<String>> = answer["byFile"]
                     .as_object()
                     .into_iter()
                     .flatten()
                     .map(|(file, failures)| (file.clone(), strings(failures)))
                     .collect();
-                let code = i32::from(!failed.is_empty());
+                let incomplete = strings(&request["files"])
+                    .iter()
+                    .any(|file| !by_file.contains_key(file));
+                let unhandled = answer["unhandled"].as_bool().unwrap_or(false);
+                let code = i32::from(incomplete || unhandled || !failed.is_empty());
                 return (
                     Outcome {
                         code,
@@ -273,6 +277,7 @@ impl TypeScript {
                         output: text,
                     },
                     by_file,
+                    unhandled,
                 );
             }
             text.push_str(&line);
@@ -489,9 +494,17 @@ const number = /\.m(\d+)\.test\.ts$/.exec(expect.getState().testPath ?? "");
             .iter()
             .chain(files_of_mutant.values().flatten())
             .collect();
-        let (outcome, by_file) = Self::ask(&mut server, &json!({ "files": all }));
+        let (outcome, by_file, unhandled) = Self::ask(&mut server, &json!({ "files": all }));
         self.schemata_server = Some(server);
         self.schemata_output = outcome.output;
+        if unhandled {
+            say("note      ts: unhandled error in schemata run; rerunning mutations individually");
+            return HashMap::new();
+        }
+        let incomplete_originals: BTreeSet<&String> = originals
+            .iter()
+            .filter(|original| !by_file.contains_key(original.as_str()))
+            .collect();
         let unreliable: BTreeSet<&String> = originals
             .iter()
             .filter_map(|original| by_file.get(original))
@@ -500,7 +513,15 @@ const number = /\.m(\d+)\.test\.ts$/.exec(expect.getState().testPath ?? "");
         let mut fast = HashMap::new();
         for (index, files) in files_of_mutant {
             let test = &chosen[index].test;
-            if !unreliable.iter().any(|failure| self.matches(test, failure)) {
+            let all_ran = files.iter().all(|file| by_file.contains_key(file));
+            let original_incomplete = self
+                .files_of(test)
+                .iter()
+                .any(|original| incomplete_originals.contains(original));
+            if all_ran
+                && !original_incomplete
+                && !unreliable.iter().any(|failure| self.matches(test, failure))
+            {
                 fast.insert(index, Fast { files });
             }
         }
@@ -541,7 +562,7 @@ const number = /\.m(\d+)\.test\.ts$/.exec(expect.getState().testPath ?? "");
             .collect();
         let request = json!({ "files": self.files_of(test), "changed": changed });
         let server = copy.server.as_mut().expect("started above");
-        let (outcome, _) = Self::ask(server, &request);
+        let (outcome, _, _) = Self::ask(server, &request);
         copy.restored = Some(file.to_string());
         outcome
     }

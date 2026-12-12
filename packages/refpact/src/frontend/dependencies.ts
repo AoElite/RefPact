@@ -3,7 +3,7 @@
  * from the `package.json` to a package, so that a rule can say which package may depend on
  * which. This is the one place that reads `package.json` files.
  */
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "./disk.ts";
 import path from "node:path";
 
 import type { Declaration, Fact, Path } from "../core/index.ts";

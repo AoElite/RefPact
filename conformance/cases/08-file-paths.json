@@ -3,7 +3,8 @@
   "separator": "/",
   "facts": {
     "units": ["src/app/main.ts", "src/app/util.ts", "src/db/client.ts", "src/db/index.ts"],
-    "items": ["src/db/client.ts/#query", "src/db/index.ts/#query"],
+    "items": ["src/db/client.ts/#query", "src/db/index.ts/#query", ["npm:lodash", "#debounce"], ["npm:lodash", "#throttle"], ["node:fs"]],
+    "closed": [["npm:lodash", "#*"], ["node:*"]],
     "kinds": ["import", "import-type", "dynamic-import"],
     "facts": [
       { "unit": "src/app/main.ts", "file": "src/app/main.ts", "line": 1,
@@ -75,6 +76,26 @@
       "name": "error: an export that the file does not have",
       "rule": { "name": "r", "subjects": { "all": true }, "must_not_use": { "any_of": ["src/db/client.ts/#gone"] } },
       "expect": { "errors": [ { "code": "pattern-matches-nothing", "role": "target", "value": "src/db/client.ts/#gone" } ] }
+    },
+    {
+      "name": "error: an export that a closed package does not have, also as a glob",
+      "rule": { "name": "r", "subjects": { "all": true }, "must_not_use": { "any_of": [["npm:lodash", "#de*"], ["npm:lodash", "#gone"], ["npm:lodash", "#go*"]] } },
+      "expect": { "errors": [
+        { "code": "pattern-matches-nothing", "role": "target", "value": "npm:lodash/#gone" },
+        { "code": "pattern-matches-nothing", "role": "target", "value": "npm:lodash/#go*" }
+      ] }
+    },
+    {
+      "name": "error: a first segment that a closed pattern covers and no item has",
+      "rule": { "name": "r", "subjects": { "all": true }, "must_not_use": { "any_of": [["node:fs"], ["node:gone", "promises"]] } },
+      "expect": { "errors": [ { "code": "pattern-matches-nothing", "role": "target", "value": "node:gone/promises" } ] }
+    },
+    {
+      "name": "what no closed pattern covers is not checked: a subpath, a package that is not closed, a glob for packages, an unverified target",
+      "rule": { "name": "r", "subjects": { "all": true }, "must_not_use": {
+        "any_of": [["npm:lodash", "fp"], ["npm:lodash", "fp", "#gone"], ["npm:@acme/gone", "#gone"], ["npm:*", "#gone"], ["node:fs", "#gone"]],
+        "unverified": [["npm:lodash", "#gone"]] } },
+      "expect": { "violations": [] }
     }
   ]
 }

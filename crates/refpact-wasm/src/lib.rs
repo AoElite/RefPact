@@ -124,7 +124,7 @@ mod tests {
     fn requests_and_answers() {
         assert_eq!(
             call(r#"{"op": "version"}"#),
-            (0, r#"{"version":1}"#.to_owned())
+            (0, r#"{"version":2}"#.to_owned())
         );
         assert_eq!(
             call(r#"{"op": "fly"}"#),

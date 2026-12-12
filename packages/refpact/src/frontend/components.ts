@@ -7,7 +7,7 @@
  * place of each character outside the scripts. The code is then at the line and the column
  * that it has in the component, and an import of `./App.svelte` leads to the file.
  */
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "./disk.ts";
 import path from "node:path";
 
 /** The extensions of the component files that are read. */

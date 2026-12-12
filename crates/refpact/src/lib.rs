@@ -86,6 +86,33 @@ where
     }
 }
 
+/// A slice with a name, for the rules about slices such as
+/// [`Scoped::must_be_acyclic_between`]. All that its patterns match is one slice, so a slice
+/// can have parts in several places. Reports and diagrams show the name.
+///
+/// ```no_run
+/// use refpact::{all, rule, slice, Crate};
+///
+/// let app = Crate::load(env!("CARGO_MANIFEST_DIR")).unwrap();
+/// rule("billing and the shop form no cycle")
+///     .modules(all())
+///     .must_be_acyclic_between(
+///         slice("billing", ["crate::invoices", "crate::payments"])
+///             .and_slice("shop", ["crate::cart", "crate::catalog"]),
+///     )
+///     .check(&app);
+/// ```
+pub fn slice<I, S>(name: impl Into<String>, patterns: I) -> Slices
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    Slices {
+        entries: Vec::new(),
+    }
+    .and_slice(name, patterns)
+}
+
 /// All modules of the crate.
 pub fn all() -> Modules {
     Modules {
@@ -175,6 +202,55 @@ impl AnyOf {
         Uses {
             any_of: self.patterns,
             unverified: texts(patterns),
+        }
+    }
+
+    /// Adds a slice with a name to these slice patterns. See [`slice()`].
+    pub fn and_slice<I, S>(self, name: impl Into<String>, patterns: I) -> Slices
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        Slices::from(self).and_slice(name, patterns)
+    }
+}
+
+/// The slices of a rule: slice patterns from [`any_of`], and slices with a name from
+/// [`slice()`].
+#[derive(Debug, Clone)]
+pub struct Slices {
+    entries: Vec<core::Slice>,
+}
+
+impl Slices {
+    /// Adds a slice with a name. See [`slice()`].
+    pub fn and_slice<I, S>(mut self, name: impl Into<String>, patterns: I) -> Slices
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.entries.push(core::Slice::Named {
+            name: name.into(),
+            patterns: any_of(patterns).split(),
+        });
+        self
+    }
+}
+
+impl AsRef<[core::Slice]> for Slices {
+    fn as_ref(&self) -> &[core::Slice] {
+        &self.entries
+    }
+}
+
+impl From<AnyOf> for Slices {
+    fn from(any_of: AnyOf) -> Slices {
+        Slices {
+            entries: any_of
+                .split()
+                .into_iter()
+                .map(core::Slice::Pattern)
+                .collect(),
         }
     }
 }
@@ -384,8 +460,10 @@ impl Scoped {
     /// shortest start of its path that matches one of the patterns: with `crate::*`, the
     /// module `crate::frontend::passes` is in the slice `crate::frontend`. References inside a
     /// slice do not count, and a module without a slice is left out.
-    pub fn must_be_acyclic_between(self, slices: AnyOf) -> Rule {
-        self.rule(Constraint::MustBeAcyclic(Some(slices.split())))
+    ///
+    /// A slice of [`slice()`] has a name and may have parts in several places.
+    pub fn must_be_acyclic_between(self, slices: impl Into<Slices>) -> Rule {
+        self.rule(Constraint::MustBeAcyclic(Some(slices.into().entries)))
     }
 
     /// No module of one slice may refer to a module of another slice. Slices are as in
@@ -394,8 +472,8 @@ impl Scoped {
     ///
     /// A module that the rule does not select is in no slice. Leave a shared part out with
     /// `all_except(["crate::features::shared::**"])`.
-    pub fn must_be_independent_between(self, slices: AnyOf) -> Rule {
-        self.rule(Constraint::MustBeIndependent(slices.split()))
+    pub fn must_be_independent_between(self, slices: impl Into<Slices>) -> Rule {
+        self.rule(Constraint::MustBeIndependent(slices.into().entries))
     }
 
     /// Code outside a slice may only refer to units of that slice through one of its entry
@@ -416,9 +494,9 @@ impl Scoped {
     ///     )
     ///     .check(&app);
     /// ```
-    pub fn must_only_be_entered_through(self, slices: AnyOf, entries: AnyOf) -> Rule {
+    pub fn must_only_be_entered_through(self, slices: impl Into<Slices>, entries: AnyOf) -> Rule {
         self.rule(Constraint::MustOnlyBeEnteredThrough {
-            slices: slices.split(),
+            slices: slices.into().entries,
             entries: entries.split(),
         })
     }

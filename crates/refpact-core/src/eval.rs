@@ -3,7 +3,7 @@
 //! violations (SPEC 4.15).
 
 use crate::check::{Check, Checker, Scope, Setup};
-use crate::checks::{error, unit_list, unknown_values, verified_targets};
+use crate::checks::{error, pattern_text, unit_list, unknown_values, verified_targets};
 use crate::cycles;
 use crate::error::{ErrorCode, Role, RuleError};
 use crate::filters::Filters;
@@ -11,7 +11,7 @@ use crate::index::{Index, Tables};
 use crate::items;
 use crate::lengths;
 use crate::model::{FactSet, KindFilter, RawPattern, What};
-use crate::pattern::{join, Path, Pattern};
+use crate::pattern::{Path, Pattern};
 use crate::reach;
 use crate::rule::{Constraint, Exemption, Include, Rule, Subjects};
 use crate::uses;
@@ -183,11 +183,10 @@ fn evaluate_with(
             checker.reads_references(),
         );
         if !unused.is_empty() {
-            let separator = facts.separator.as_str();
             let list = |patterns: &[RawPattern]| {
                 let printed: Vec<String> = patterns
                     .iter()
-                    .map(|pattern| join(pattern, separator))
+                    .map(|pattern| pattern_text(pattern, facts))
                     .collect();
                 printed.join(", ")
             };

@@ -24,26 +24,39 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   const failed = [];
   const byFile = {};
+  let unhandled = false;
   try {
     const result = await vitest.runTestFiles(files.map((file) => path.resolve(root, file)), true);
     for (const module of result.testModules) {
-      const own = (byFile[path.relative(root, module.moduleId)] = []);
+      const own = [];
+      let pending = false;
       for (const test of module.children.allTests()) {
-        if (test.result().state === "failed") {
+        const state = test.result().state;
+        if (state === "failed") {
           own.push(test.fullName.replaceAll(" > ", " "));
+        } else if (state === "pending") {
+          pending = true;
         }
+      }
+      const state = module.state();
+      if (pending || state === "pending" || state === "queued") {
+        // The worker stopped before this file finished (e.g. out of memory); leave it out of
+        // `byFile` so the runner knows it did not finish rather than counting it as passing.
+        continue;
       }
       if (!module.ok() && own.length === 0) {
         own.push(path.basename(module.moduleId));
       }
+      byFile[path.relative(root, module.moduleId).replaceAll("\\", "/")] = own;
       failed.push(...own);
     }
-    if (result.unhandledErrors.length > 0 && failed.length === 0) {
-      failed.push("unhandled error");
+    for (const error of result.unhandledErrors) {
+      process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
     }
+    unhandled = result.unhandledErrors.length > 0;
   } catch (error) {
     failed.push(`vitest: ${error}`);
   }
-  process.stdout.write(`@@result ${JSON.stringify({ failed, byFile })}\n`);
+  process.stdout.write(`@@result ${JSON.stringify({ failed, byFile, unhandled })}\n`);
 }
 await vitest.close();
