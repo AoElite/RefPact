@@ -1,0 +1,132 @@
+name: RefPact migration
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Stage of the 0.10.0 migration
+        type: choice
+        options: [credentials, compatibility, deprecate]
+        default: credentials
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  migration:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Check npm identity
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: test "$(npm whoami)" = aoelite
+      - name: Check the crate owners
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          test -n "$CARGO_REGISTRY_TOKEN"
+          for crate in refpact-core refpact; do
+            cargo owner --list "$crate" | grep -iE '^AoElite( |$)'
+          done
+
+  verify:
+    needs: migration
+    if: inputs.stage != 'credentials'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Test clean registry installations
+        working-directory: ${{ runner.temp }}
+        env:
+          STAGE: ${{ inputs.stage }}
+        run: |
+          cargo new --bin consumer
+          cd consumer
+          cargo add archrules@=0.10.0 archrules-core@=0.10.0
+          echo 'fn main() { let _ = archrules::rule("domain"); }' > src/main.rs
+          npm init -y
+          npm install --ignore-scripts archrules@0.10.0 typescript@7.0.2
+          node --input-type=module -e 'import { rule } from "archrules"; rule("domain")'
+          if [ "$STAGE" = deprecate ]; then
+            cargo add refpact@=0.10.0 refpact-core@=0.10.0
+            echo 'fn main() {
+              let r: archrules::Rule = refpact::rule("domain")
+                .modules(refpact::any_of(["crate::domain"])).must_not_use(refpact::any_of(["std::fs"]));
+              let _: &refpact_core::Rule = r.as_core();
+            }' > src/main.rs
+            npm install --ignore-scripts @aoelite/refpact-ts@0.10.0
+            node --input-type=module -e '
+              import assert from "node:assert/strict";
+              import * as old from "@aoelite/refpact-ts";
+              import * as current from "archrules";
+              assert.deepEqual({...old}, {...current});'
+          fi
+          cargo run --locked
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/checkout@v7
+        if: inputs.stage == 'compatibility'
+        with:
+          ref: refs/tags/v0.10.0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        if: inputs.stage == 'compatibility'
+        with:
+          version: 12.16.1
+      - name: Pack the npm wrapper with an exact registry dependency
+        if: inputs.stage == 'compatibility'
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          cd packages/refpact
+          npm pkg delete private
+          pnpm pack --pack-destination "$RUNNER_TEMP"
+          tar xOf "$RUNNER_TEMP/aoelite-refpact-ts-0.10.0.tgz" package/package.json |
+            jq -e '.name == "@aoelite/refpact-ts" and .version == "0.10.0" and .dependencies.archrules == "0.10.0" and (.private != true)'
+      - name: Publish compatibility crates
+        if: inputs.stage == 'compatibility'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          test "$(cargo xtask bump current)" = 0.10.0
+          sed -i 's/^publish = false$/publish = true/' Cargo.toml
+          for crate in refpact-core refpact; do
+            status="$(curl -sS -o /dev/null -w '%{http_code}' -A archrules-release "https://crates.io/api/v1/crates/$crate/0.10.0")"
+            case "$status" in
+              200) echo "$crate already published" ;;
+              404) cargo publish --package "$crate" --locked --allow-dirty ;;
+              *) exit 1 ;;
+            esac
+          done
+      - name: Publish the npm wrapper
+        if: inputs.stage == 'compatibility'
+        working-directory: ${{ runner.temp }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish ./aoelite-refpact-ts-0.10.0.tgz --access public --ignore-scripts
+      - name: Deprecate the old npm name after checking both imports
+        if: inputs.stage == 'deprecate'
+        working-directory: ${{ runner.temp }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm deprecate '@aoelite/refpact-ts@<=0.10.0' 'Renamed to archrules. See https://github.com/AoElite/archrules/blob/main/docs/migration.md'

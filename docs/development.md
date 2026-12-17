@@ -118,18 +118,16 @@ When resuming a release, the workflow checks the package name and version on the
 The workflow publishes only the new names. The compatibility packages need a separate
 release after the new packages have been verified.
 
-1. Check that the repository URLs resolve, that the new registry names can be published,
-   and that the release credentials cover the new names. Configure npm trusted publishing
-   for the new package and repository separately.
-2. After the main release, install the published packages in clean Rust and TypeScript
-   projects and run existing architecture tests, including a saved baseline.
-3. From a disposable checkout of the same tag, enable publishing as in the release job.
-   Package `refpact-core` and `refpact` against their matching published dependencies.
-   For `@aoelite/refpact-ts`, remove `private` in that checkout and use `pnpm pack` in
-   `packages/refpact` so `workspace:*` becomes the exact published version. Inspect the
-   tarball and test both import names before releasing the wrappers.
-4. Verify installs through the old names before adding deprecation notices linking to
-   [the migration guide](migration.md). Leave published versions available.
+Run [RefPact migration](../.github/workflows/transition.yml) on `main` in three stages.
+
+1. Run `credentials` before the main release. It checks npm identity and crate ownership.
+   These checks cannot guarantee permission to publish a new name.
+2. After the main release, run `compatibility`. It installs the new packages in a clean
+   project, then publishes the wrappers from `v0.10.0`. The Rust wrappers carry a
+   deprecated maintenance badge and link to the [migration guide](migration.md).
+3. Run `deprecate` after the wrappers are available. It checks the old and new imports
+   together before marking the old npm package deprecated through 0.10.0. Leave the
+   published versions available.
 
 **Before the first release:**
 
