@@ -472,10 +472,13 @@ fn output(mut command: Command, asked: &str, limit: Duration) -> Result<String, 
     })?;
     if !run.status.success() {
         let said = String::from_utf8_lossy(&run.stderr);
-        let first = said.lines().find(|line| !line.trim().is_empty());
+        let message = said
+            .lines()
+            .find(|line| line.starts_with("error:"))
+            .or_else(|| said.lines().find(|line| !line.trim().is_empty()));
         return Err(format!(
             "`{shown} {asked}` failed: {}",
-            first.unwrap_or("it gave no message")
+            message.unwrap_or("it gave no message")
         ));
     }
     String::from_utf8(run.stdout).map_err(|_| format!("`{shown} {asked}` wrote no text"))
@@ -493,6 +496,8 @@ pub(crate) fn metadata(disk: &Disk, arguments: &[&str]) -> Result<String, String
     let program = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command = Command::new(&program);
     command
+        // Keep the error prefix readable even when CI forces colored Cargo output.
+        .env("CARGO_TERM_COLOR", "never")
         .args(["metadata", "--format-version", "1"])
         .args(arguments)
         .current_dir(&disk.base);
@@ -513,6 +518,18 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2));
         let quick = run_within(Command::new("echo").arg("text"), ANSWER_LIMIT);
         assert_eq!(quick.ok().map(|ran| ran.stdout), Some(b"text\n".to_vec()));
+        // Cargo can report cache contention before the actual failure.
+        let mut failed = Command::new("sh");
+        failed.args([
+            "-c",
+            "echo '    Blocking waiting for file lock on package cache' >&2
+             echo 'error: no-such-feature' >&2
+             exit 1",
+        ]);
+        assert_eq!(
+            output(failed, "metadata", METADATA_LIMIT).unwrap_err(),
+            "`sh metadata` failed: error: no-such-feature"
+        );
         assert_eq!(span(ANSWER_LIMIT), "60 seconds");
         assert_eq!(span(METADATA_LIMIT), "10 minutes");
     }
