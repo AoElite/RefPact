@@ -107,17 +107,7 @@ jobs:
         if: inputs.stage == 'compatibility'
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: |
-          test "$(cargo xtask bump current)" = 0.10.0
-          sed -i 's/^publish = false$/publish = true/' Cargo.toml
-          for crate in refpact-core refpact; do
-            status="$(curl -sS -o /dev/null -w '%{http_code}' -A archrules-release "https://crates.io/api/v1/crates/$crate/0.10.0")"
-            case "$status" in
-              200) echo "$crate already published" ;;
-              404) cargo publish --package "$crate" --locked --allow-dirty ;;
-              *) exit 1 ;;
-            esac
-          done
+        run: bash .github/scripts/publish-crates.sh 0.10.0 refpact-core refpact
       - name: Publish the npm wrapper
         if: inputs.stage == 'compatibility'
         working-directory: ${{ runner.temp }}
