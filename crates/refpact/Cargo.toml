@@ -13,3 +13,6 @@ archrules = { path = "../archrules", version = "=0.10.0" }
 
 [dev-dependencies]
 refpact-core = { path = "../refpact-core" }
+
+[badges]
+maintenance = { status = "deprecated" }
