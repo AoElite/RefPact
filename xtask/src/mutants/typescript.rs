@@ -1,5 +1,5 @@
 //! The TypeScript suite of `cargo xtask mutants`: copies of the package in
-//! `packages/.refpact-mutation-<n>`, each with a Vitest process
+//! `packages/.archrules-mutation-<n>`, each with a Vitest process
 //! (`xtask/node/vitest-server.mjs`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -68,7 +68,7 @@ impl TypeScript {
     pub fn new(root: &Path) -> Self {
         TypeScript {
             root: root.to_path_buf(),
-            package: root.join("packages").join("refpact"),
+            package: root.join("packages").join("archrules"),
             tests: Vec::new(),
             made: Vec::new(),
             schemata_server: None,
@@ -81,7 +81,7 @@ impl TypeScript {
         let copy = self
             .root
             .join("packages")
-            .join(format!(".refpact-mutation-{name}"));
+            .join(format!(".archrules-mutation-{name}"));
         let _ = fs::remove_dir_all(&copy);
         copy_tree(&self.package, &copy, &["node_modules", "dist"], false);
         symlink(
@@ -369,7 +369,7 @@ impl Suite for TypeScript {
     }
 
     /// Builds the mutations that sit in a block of statements into one copy, each behind a
-    /// switch on `globalThis.__refpactMutant`, and runs them all in one Vitest run. Each
+    /// switch on `globalThis.__archrulesMutant`, and runs them all in one Vitest run. Each
     /// mutation gets its own copies of the test files that it names,
     /// `tests/<name>.m<number>.test.ts`; a setup file reads the number from the name of the
     /// file, and turns the cross-checks off again. The copy does not change during the run, so
@@ -458,7 +458,7 @@ import { checks } from "../src/frontend/checks.ts";
 checks.aliases = false;
 checks.walk = false;
 const number = /\.m(\d+)\.test\.ts$/.exec(expect.getState().testPath ?? "");
-(globalThis as { __refpactMutant?: number }).__refpactMutant = number ? Number(number[1]) : 0;
+(globalThis as { __archrulesMutant?: number }).__archrulesMutant = number ? Number(number[1]) : 0;
 "#,
         );
         let originals: Vec<String> = self

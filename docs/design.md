@@ -9,20 +9,20 @@ conformance/SPEC.md        the specification of the core
 conformance/cases/*.json   executable cases, language-neutral, run directly, through JSON and from TypeScript
 conformance/CASES.md       the cases as text: each rule and the report it gives. Generated.
 
-crates/refpact-core        the core: rule model, matching, evaluation, reports, and its JSON (`wire`)
-crates/refpact-wasm        the core as WebAssembly, for every language but Rust
-crates/refpact/src/rust    Rust front end: source to facts, with syn
-crates/refpact/src         Rust binding: rules as values, checked in tests
+crates/archrules-core        the core: rule model, matching, evaluation, reports, and its JSON (`wire`)
+crates/archrules-wasm        the core as WebAssembly, for every language but Rust
+crates/archrules/src/rust    Rust front end: source to facts, with syn
+crates/archrules/src         Rust binding: rules as values, checked in tests
 
-packages/refpact/src/core      the types of the core, and calls into its WebAssembly build
-packages/refpact/src/frontend  TypeScript front end: project to facts
-packages/refpact/src           TypeScript binding
-packages/refpact/wasm          the WebAssembly build of the core, made by `cargo xtask wasm`
+packages/archrules/src/core      the types of the core, and calls into its WebAssembly build
+packages/archrules/src/frontend  TypeScript front end: project to facts
+packages/archrules/src           TypeScript binding
+packages/archrules/wasm          the WebAssembly build of the core, made by `cargo xtask wasm`
 packages/api-docs              builds the TypeScript API reference with TypeDoc
 
 xtask                      the tasks of the repository: `cargo xtask bump`, `mutants`, `wasm`
 
-skills/refpact             the skill for coding agents that work in a project with refpact
+skills/archrules             the skill for coding agents that work in a project with archrules
 
 fixtures/rust/app          clean fixture, the five rules pass
 fixtures/rust/planted      one planted violation for each detection form
@@ -42,18 +42,18 @@ unit contains this marker*. Beside the facts, a front end lists *declarations*: 
 declares this item, of this kind and visibility, tied to these paths, with these modifiers*. A unit is a Rust module or a TypeScript file. The core knows
 nothing about the syntax of either language.
 
-### refpact checks itself
+### archrules checks itself
 
 The layers above are held in place by tests of this repository:
 
-- [`crates/refpact/tests/own_architecture.rs`](../crates/refpact/tests/own_architecture.rs)
+- [`crates/archrules/tests/own_architecture.rs`](../crates/archrules/tests/own_architecture.rs)
   loads the three crates as one workspace. The core uses only itself and the standard
   library, so it does not name `syn`, the front end or the binding, and it does not use the
   operating system. The front end uses only the core, `syn` and `proc-macro2`. In the front
   end, only `sources` uses `std::fs` and starts rust-analyzer, only `workers` starts threads, and name resolution does
   not use `syn`. The WebAssembly crate uses only the core, and it is the only crate with
   `unsafe` code: it reads and writes the memory that JavaScript hands over.
-- [`packages/refpact/tests/architecture.test.ts`](../packages/refpact/tests/architecture.test.ts)
+- [`packages/archrules/tests/architecture.test.ts`](../packages/archrules/tests/architecture.test.ts)
   loads the package. The core imports nothing but the core, except its loader, `wasm.ts`,
   which reads the module file and nothing else. Only the two backends, `native.ts` and `classic.ts`, import a
   compiler package, and only `compiler.ts` imports them. Only the project loader (`project.ts`),
@@ -82,7 +82,7 @@ known to see this code.
 
 ### One core
 
-There is one core, the crate `refpact-core`, and every language uses it. Rust calls it
+There is one core, the crate `archrules-core`, and every language uses it. Rust calls it
 directly. Any other language sends it JSON: a fact set once, then rules that name it
 (SPEC section 8). The TypeScript package runs it as WebAssembly, which needs no native binary
 for each platform.
@@ -107,7 +107,7 @@ from TypeScript on a fact set of 3000 files and 120000 imports.
 
 ## Dependencies
 
-A crate that uses `refpact` gets three packages besides refpact's own:
+A crate that uses `archrules` gets three packages besides archrules's own:
 
 | Package | Why |
 |---|---|

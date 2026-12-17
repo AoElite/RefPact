@@ -17,14 +17,14 @@ use super::{
 
 /// Whether `path` is an immutable artifact that can be hard-linked across mutation copies
 /// instead of copied byte-for-byte: compiled third-party dependencies in `target/debug/deps`,
-/// or kept SCIP/expansion cache files in `target/refpact-index` (which are written atomically
+/// or kept SCIP/expansion cache files in `target/archrules-index` (which are written atomically
 /// via `.part` + rename and never mutated in place).
 fn is_immutable_artifact(path: &Path) -> bool {
     let parent_name = path.parent().and_then(|parent| parent.file_name());
     let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
         return false;
     };
-    if parent_name.is_some_and(|name| name == "refpact-index") {
+    if parent_name.is_some_and(|name| name == "archrules-index") {
         return matches!(ext, "scip" | "expansions");
     }
     if !parent_name.is_some_and(|name| name == "deps") {
@@ -34,7 +34,7 @@ fn is_immutable_artifact(path: &Path) -> bool {
         return false;
     };
     name.starts_with("lib")
-        && !name.starts_with("librefpact")
+        && !name.starts_with("libarchrules")
         && matches!(ext, "rlib" | "rmeta" | "so" | "dylib" | "dll")
 }
 
@@ -168,7 +168,7 @@ impl Rust {
             .collect()
     }
 
-    /// Runs one test binary with an optional list of exact test names and `REFPACT_MUTANT`.
+    /// Runs one test binary with an optional list of exact test names and `ARCHRULES_MUTANT`.
     fn run_binary(
         binary: &Binary,
         number: Option<usize>,
@@ -184,7 +184,7 @@ impl Rust {
             .env("CARGO_TERM_COLOR", "never")
             .env("CARGO_MANIFEST_DIR", &binary.directory);
         if let Some(number) = number {
-            command.env("REFPACT_MUTANT", number.to_string());
+            command.env("ARCHRULES_MUTANT", number.to_string());
         }
         let mut outcome = Outcome::default();
         match output_within(&mut command, LIMIT) {
@@ -313,7 +313,7 @@ impl Suite for Rust {
             let source = self.root.join(entry);
             if READ_ONLY_ENTRIES.contains(&entry) {
                 // No Rust mutation modifies these entries; symlinking avoids copying them and
-                // keeps canonical fixture paths matching the warm `target/refpact-index` caches.
+                // keeps canonical fixture paths matching the warm `target/archrules-index` caches.
                 symlink(&source, &copy.join(entry), source.is_dir());
             } else if source.is_dir() {
                 copy_tree(
@@ -329,7 +329,7 @@ impl Suite for Rust {
         }
         // The dependencies that the repository has built already, so that the first build
         // compiles only the crates of the workspace. Immutable third-party artifacts in `deps`
-        // and kept SCIP indices in `refpact-index` are hard-linked rather than copied.
+        // and kept SCIP indices in `archrules-index` are hard-linked rather than copied.
         let built = self.root.join("target").join("debug");
         for part in ["deps", "build", ".fingerprint"] {
             if built.join(part).is_dir() {
@@ -343,11 +343,11 @@ impl Suite for Rust {
                 );
             }
         }
-        let scip_cache = self.root.join("target").join("refpact-index");
+        let scip_cache = self.root.join("target").join("archrules-index");
         if scip_cache.is_dir() {
             copy_tree_linking(
                 &scip_cache,
-                &copy.join("target").join("refpact-index"),
+                &copy.join("target").join("archrules-index"),
                 &[],
                 true,
                 &is_immutable_artifact,

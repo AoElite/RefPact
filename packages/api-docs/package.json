@@ -1,8 +1,8 @@
 {
-  "name": "refpact-api-docs",
+  "name": "archrules-api-docs",
   "version": "0.0.0",
   "private": true,
-  "description": "Builds the API reference of the TypeScript package of refpact. TypeDoc does not run on TypeScript 7, so this package has its own TypeScript 6.",
+  "description": "Builds the API reference of the TypeScript package of archrules. TypeDoc does not run on TypeScript 7, so this package has its own TypeScript 6.",
   "type": "module",
   "scripts": {
     "build": "typedoc"

@@ -1,4 +1,4 @@
-//! Modules for the rules about cycles and allow-lists. `crates/refpact/tests/shapes.rs`
+//! Modules for the rules about cycles and allow-lists. `crates/archrules/tests/shapes.rs`
 //! names the lines of these files, so add lines at the end.
 
 pub mod alpha;

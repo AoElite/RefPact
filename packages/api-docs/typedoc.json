@@ -1,10 +1,10 @@
 {
   "$schema": "https://typedoc.org/schema.json",
-  "name": "@aoelite/refpact-ts",
+  "name": "archrules",
   "entryPoints": [
-    "../refpact/src/index.ts"
+    "../archrules/src/index.ts"
   ],
-  "tsconfig": "../refpact/tsconfig.build.json",
+  "tsconfig": "../archrules/tsconfig.build.json",
   "readme": "none",
   "out": "out",
   "excludePrivate": true,

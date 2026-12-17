@@ -1,4 +1,4 @@
-//! `cargo xtask bump`: sets the version of refpact, the crate and the TypeScript package
+//! `cargo xtask bump`: sets the version of archrules, the crate and the TypeScript package
 //! together.
 //!
 //! ```text
@@ -7,10 +7,8 @@
 //! cargo xtask bump 1.2.3                an exact version
 //! ```
 //!
-//! The version is in four files: `version` of `[workspace.package]` in `Cargo.toml`, the
-//! entry of each crate in `Cargo.lock`, `version` in `packages/refpact/package.json`, and the
-//! version of the core that `crates/refpact/Cargo.toml` requires. That requirement is exact:
-//! the crate and its core are released together, so an update of the crate brings its core.
+//! Both npm packages, the Rust workspace, its lockfile and the exact requirements of
+//! the Rust bindings and compatibility crates must agree.
 //! The task edits the text of each and keeps the rest as it is. It prints the new version.
 
 use std::cmp::Reverse;
@@ -19,16 +17,23 @@ use std::fs;
 use crate::root;
 
 pub const USAGE: &str = "cargo xtask bump current|patch|minor|major|X.Y.Z";
-const FILES: [&str; 4] = [
+const FILES: [&str; 7] = [
     "Cargo.toml",
     "Cargo.lock",
-    "packages/refpact/package.json",
+    "packages/archrules/package.json",
+    "crates/archrules/Cargo.toml",
     "crates/refpact/Cargo.toml",
+    "crates/refpact-core/Cargo.toml",
+    "packages/refpact/package.json",
 ];
-const CRATES: [&str; 3] = ["refpact", "refpact-core", "refpact-wasm"];
-/// The start of the line of the core in the dependencies of the crate, and the start of its
-/// exact requirement in that line. The rest of the line can change.
-const CORE: [&str; 2] = ["\nrefpact-core = ", "version = \"="];
+const CRATES: [&str; 5] = [
+    "archrules",
+    "archrules-core",
+    "archrules-wasm",
+    "refpact",
+    "refpact-core",
+];
+const EXACT: &str = "version = \"=";
 
 /// A version in the text of one of `FILES`.
 struct Place {
@@ -103,26 +108,32 @@ fn places(texts: &[String]) -> Result<Vec<Place>, String> {
         .find("\n[")
         .map_or(manifest.len(), |at| header + 1 + at);
     let lock_entries = CRATES.map(|name| format!("[[package]]\nname = \"{name}\"\nversion = \""));
-    let mut searches = vec![
-        (
-            0,
-            "Cargo.toml".to_string(),
-            header..section_end,
-            "\nversion = \"",
-        ),
-        (
-            2,
-            "package.json".to_string(),
-            0..texts[2].len(),
+    let mut searches = vec![(
+        0,
+        FILES[0].to_string(),
+        header..section_end,
+        "\nversion = \"",
+    )];
+    for file in [2, 6] {
+        searches.push((
+            file,
+            FILES[file].to_string(),
+            0..texts[file].len(),
             "\n  \"version\": \"",
-        ),
-        (
-            3,
-            "crates/refpact/Cargo.toml (refpact-core)".to_string(),
-            core_line(&texts[3])?,
-            CORE[1],
-        ),
-    ];
+        ));
+    }
+    for (file, dependency) in [
+        (3, "archrules-core"),
+        (4, "archrules"),
+        (5, "archrules-core"),
+    ] {
+        searches.push((
+            file,
+            format!("{} ({dependency})", FILES[file]),
+            dependency_line(&texts[file], dependency)?,
+            EXACT,
+        ));
+    }
     for (name, entry) in CRATES.iter().zip(&lock_entries) {
         searches.push((1, format!("Cargo.lock ({name})"), 0..texts[1].len(), entry));
     }
@@ -139,23 +150,28 @@ fn places(texts: &[String]) -> Result<Vec<Place>, String> {
         });
     }
 
-    let package: serde_json::Value = serde_json::from_str(&texts[2])
-        .map_err(|error| format!("package.json is not JSON: {error}"))?;
-    let json = places
+    for place in places
         .iter()
-        .find(|place| place.file == 2)
-        .expect("package.json has a place");
-    if package["version"].as_str() != Some(&texts[2][json.start..json.end]) {
-        return Err("the version in package.json is not the top-level one".to_string());
+        .filter(|place| FILES[place.file].ends_with(".json"))
+    {
+        let text = &texts[place.file];
+        let package: serde_json::Value = serde_json::from_str(text)
+            .map_err(|error| format!("{} is not JSON: {error}", place.label))?;
+        if package["version"].as_str() != Some(&text[place.start..place.end]) {
+            return Err(format!(
+                "the version in {} is not the top-level one",
+                place.label
+            ));
+        }
     }
     Ok(places)
 }
 
-/// The line of the core in the manifest of the crate.
-fn core_line(manifest: &str) -> Result<std::ops::Range<usize>, String> {
+/// The line of a dependency in the manifest of the crate.
+fn dependency_line(manifest: &str, name: &str) -> Result<std::ops::Range<usize>, String> {
     let start = manifest
-        .find(CORE[0])
-        .ok_or("no refpact-core in crates/refpact/Cargo.toml")?
+        .find(&format!("\n{name} = "))
+        .ok_or_else(|| format!("no dependency on {name}"))?
         + 1;
     let end = manifest[start..]
         .find('\n')
@@ -190,7 +206,7 @@ fn parse(version: &str) -> Option<[u64; 3]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{core_line, parse, run, value_after, CORE};
+    use super::{dependency_line, parse, run, value_after, EXACT};
 
     // The crate requires exactly its own version of the core, and every entry of the lock
     // has it: a release of the crate with an older requirement keeps an old, locked core.
@@ -203,17 +219,17 @@ mod tests {
     #[test]
     fn the_requirement_of_the_core_is_found_in_its_line() {
         let found = |manifest: &str| {
-            let line = &manifest[core_line(manifest).ok()?];
-            value_after(line, CORE[1]).map(|(start, end)| line[start..end].to_string())
+            let line = &manifest[dependency_line(manifest, "archrules-core").ok()?];
+            value_after(line, EXACT).map(|(start, end)| line[start..end].to_string())
         };
         let forms = [
-            "[dependencies]\nrefpact-core = { path = \"../refpact-core\", version = \"=1.2.3\" }\n",
-            "[dependencies]\nother = { version = \"=9.9.9\" }\nrefpact-core = { version = \"=1.2.3\", default-features = false, path = \"../refpact-core\" }",
+            "[dependencies]\narchrules-core = { path = \"../archrules-core\", version = \"=1.2.3\" }\n",
+            "[dependencies]\nother = { version = \"=9.9.9\" }\narchrules-core = { version = \"=1.2.3\", default-features = false, path = \"../archrules-core\" }",
         ];
         for manifest in forms {
             assert_eq!(found(manifest).as_deref(), Some("1.2.3"), "{manifest}");
         }
-        assert_eq!(found("[dependencies]\nrefpact-core = { path = \"..\" }\nother = { version = \"=9.9.9\" }\n"), None);
+        assert_eq!(found("[dependencies]\narchrules-core = { path = \"..\" }\nother = { version = \"=9.9.9\" }\n"), None);
         assert_eq!(
             found("[dependencies]\nother = { version = \"=9.9.9\" }\n"),
             None

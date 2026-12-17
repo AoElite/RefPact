@@ -1,5 +1,5 @@
 //! A crate with layers, features, a dead part and a tool that nothing uses.
-//! `crates/refpact/tests/graph_rules.rs` names the lines of these files, so add lines at
+//! `crates/archrules/tests/graph_rules.rs` names the lines of these files, so add lines at
 //! the end.
 
 #![allow(unused, dead_code)]

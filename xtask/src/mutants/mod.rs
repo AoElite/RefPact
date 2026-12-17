@@ -13,8 +13,8 @@
 //! each copy (`xtask/node/vitest-server.mjs`) and reads only the mutated file again.
 //!
 //! Most mutations do not run one by one. `schemata.rs` builds them into one copy, each behind
-//! a switch: for Rust the environment variable `REFPACT_MUTANT`, for TypeScript
-//! `globalThis.__refpactMutant` in its `{ }` block (found with `xtask/node/ts-blocks.mjs`).
+//! a switch: for Rust the environment variable `ARCHRULES_MUTANT`, for TypeScript
+//! `globalThis.__archrulesMutant` in its `{ }` block (found with `xtask/node/ts-blocks.mjs`).
 //! The Rust test binaries then run once for each mutation, and the TypeScript mutations all run
 //! in one Vitest run. A mutation that cannot be switched (it is not in a function body or
 //! block, or its function does not compile as a schema, or its test fails already with no
@@ -22,7 +22,7 @@
 //! same time, and the Rust and TypeScript suites run side by side.
 //!
 //! The Rust copies are in `target/mutation-*`. The TypeScript copies are
-//! `packages/.refpact-mutation-<n>`, beside the package so that they find the same
+//! `packages/.archrules-mutation-<n>`, beside the package so that they find the same
 //! `node_modules` and fixtures. Run `pnpm install` first; the `rust` suite does not need Node.
 //!
 //! The filter keeps the mutations whose name or file contains it, for example `imports.ts`.
@@ -475,7 +475,7 @@ mod tests {
     #[test]
     fn every_mutation_finds_its_text_once() {
         let root = crate::root();
-        let package = root.join("packages/refpact");
+        let package = root.join("packages/archrules");
         let rust = list::rust().into_iter().map(|mutation| (&root, mutation));
         let typescript = list::typescript()
             .into_iter()

@@ -16,6 +16,9 @@ importers:
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
+      archrules:
+        specifier: workspace:*
+        version: link:../../../packages/archrules
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -52,7 +55,7 @@ importers:
         specifier: 6.0.3
         version: 6.0.3
 
-  packages/refpact:
+  packages/archrules:
     devDependencies:
       '@types/node':
         specifier: 26.6.11
@@ -69,6 +72,15 @@ importers:
       vitest:
         specifier: 5.1.2
         version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(yaml@2.9.1))
+
+  packages/refpact:
+    dependencies:
+      archrules:
+        specifier: workspace:*
+        version: link:../archrules
+      typescript:
+        specifier: '>=5.0.0 <7.2.0'
+        version: 7.0.2
 
 packages:
 

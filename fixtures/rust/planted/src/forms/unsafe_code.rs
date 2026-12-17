@@ -14,7 +14,7 @@ unsafe extern "C" { //~ marker unsafe-extern
 }
 
 #[unsafe(no_mangle)] //~ marker unsafe-attr
-pub extern "C" fn refpact_fixture_exported() {}
+pub extern "C" fn archrules_fixture_exported() {}
 
 pub struct Holder;
 

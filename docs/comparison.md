@@ -4,11 +4,11 @@
 
 ## Rust
 
-| Tool | What refpact covers | What it does not cover |
+| Tool | What archrules covers | What it does not cover |
 |---|---|---|
-| cargo-pup | Rules that deny paths for some modules, and rules against unsafe code, as described in its documentation. refpact runs on stable Rust as an ordinary test. | Any rule of cargo-pup that is not about dependencies. cargo-pup was not run for this comparison; see its documentation for what it checks. |
+| cargo-pup | Rules that deny paths for some modules, and rules against unsafe code, as described in its documentation. archrules runs on stable Rust as an ordinary test. | Any rule of cargo-pup that is not about dependencies. cargo-pup was not run for this comparison; see its documentation for what it checks. |
 | ArchUnitRust (`archunit` 0.0.2) | Dependency rules between modules, at the precision of an item path: `std::fs` is not `std::collections`, and `rand::thread_rng` is not the rest of `rand`. Also cycles between modules, slices and crates, layers (strict, with allowed users, and with every module in a layer), slices that must not use each other, and rules about items: where they live, their names, their visibility, and what they implement or derive. | Rules that read a diagram. Metrics are no built-in rule: a [rule of your own](rust.md#metrics-in-a-check) counts the users of a module and its instability. |
-| clippy | The path-shaped uses of `disallowed_methods`, `disallowed_types` and `disallowed_macros`, with a scope for each rule: "outside these modules". | Everything else in clippy. Clippy has type information: it finds `x.elapsed()` and items behind a re-export of another crate. With `resolving_members()`, refpact finds the method call through rust-analyzer, at the path of its definition, and follows the re-exports of other crates through the index of rust-analyzer. Clippy also has the lints for a whole crate, such as `print_stdout` and `todo`. Keep clippy. |
+| clippy | The path-shaped uses of `disallowed_methods`, `disallowed_types` and `disallowed_macros`, with a scope for each rule: "outside these modules". | Everything else in clippy. Clippy has type information: it finds `x.elapsed()` and items behind a re-export of another crate. With `resolving_members()`, archrules finds the method call through rust-analyzer, at the path of its definition, and follows the re-exports of other crates through the index of rust-analyzer. Clippy also has the lints for a whole crate, such as `print_stdout` and `todo`. Keep clippy. |
 | cargo-deny | Bans by name: with `reading_dependencies()`, a rule says that a crate must not depend on a package, directly or through other packages, for each crate of a workspace. Licences, sources, versions and duplicate versions are no built-in rule: a [rule of your own](rust.md#versions-and-licences) reads them, for each crate and under the filters of a rule. | Advisories. A licence is compared as text, not as an SPDX expression, and a version as text, not as a range. Keep cargo-deny. |
 
 **Chained target selectors in `archunit` 0.0.2.** In this version, a rule with two chained
@@ -23,12 +23,12 @@ target selectors passes code that the rule with one selector fails. Observed in 
   of the crate describes the selectors as OR. Later versions can differ.
 - One glob with a character class (`src/[ab].rs`) or one rule for each target does work.
 
-In refpact, several targets are a union, and
-[`no_list_weakens_a_rule`](../crates/refpact/tests/planted.rs) keeps it so. The
+In archrules, several targets are a union, and
+[`no_list_weakens_a_rule`](../crates/archrules/tests/planted.rs) keeps it so. The
 same test exists for TypeScript and as conformance cases.
 
 `archunit` 0.0.2 resolves to 70 other packages (its own lock file) or 71 (resolved in November
-2026). `refpact` adds 3.
+2026). `archrules` adds 3.
 
 ## TypeScript
 
@@ -43,9 +43,9 @@ and from running them in November 2026, with the versions named; newer versions 
 | eslint-plugin-boundaries 7 | yes | yes for the import statement itself (`specifiers`) | no: the target is the barrel | yes | passes for a policy; flags files that no element matches | through the import resolver you configure |
 | import-x `no-restricted-paths` 4 | yes | no | no | all kinds, no switch | passes | with the TypeScript resolver |
 | Biome 2.6, oxlint 1.93 `noRestrictedImports` | text | text | no | some; see the options of each tool | passes | no |
-| **refpact** | yes | yes, also through a namespace import | yes: to each file that re-exports the name and to the file that declares it | yes | **error** | the compiler's own |
+| **archrules** | yes | yes, also through a namespace import | yes: to each file that re-exports the name and to the file that declares it | yes | **error** | the compiler's own |
 
-What refpact has in common with dependency-cruiser beyond the table: allow-lists, cycles,
+What archrules has in common with dependency-cruiser beyond the table: allow-lists, cycles,
 files that nothing imports (`orphan`), chains (`reachable`), packages that `package.json`
 does not declare or has only in `devDependencies`, and a baseline of known violations. With
 `readDependencies`, a rule also sees what `package.json` names and what those packages need,
@@ -54,7 +54,7 @@ installed package are there for a [rule of your own](typescript.md#versions-and-
 where dependency-cruiser has the rules `license` and `licenseNot`. Its rule about deprecated
 packages has no counterpart.
 
-What refpact adds:
+What archrules adds:
 
 - **A barrel file does not hide a dependency.** An import of `query` from `src/db/index.ts`
   is an import of `src/db/client.ts#query`. Of the tools in the table, dependency-cruiser
@@ -76,14 +76,14 @@ What refpact adds:
 
 When the existing tool is the better choice:
 
-- Your project is on TypeScript 4 or older, which refpact does not read. Or your rules compare only
+- Your project is on TypeScript 4 or older, which archrules does not read. Or your rules compare only
   paths and package names, and you can install the TypeScript 6 alias or wait for
   TypeScript 7.1: use dependency-cruiser or eslint-plugin-boundaries.
   eslint-plugin-boundaries reports in the editor through ESLint. dependency-cruiser reads
-  CoffeeScript and the markup of Vue and Svelte files, which refpact does not (refpact reads
+  CoffeeScript and the markup of Vue and Svelte files, which archrules does not (archrules reads
   the scripts of `.svelte`, `.vue` and `.astro` files with `components`, and their `<style>`
   imports with `styles: true`), and has more output formats, such as
-  an HTML report. refpact draws what a rule or a set of layers sees as a Mermaid or DOT diagram (`diagram`),
+  an HTML report. archrules draws what a rule or a set of layers sees as a Mermaid or DOT diagram (`diagram`),
   reads a JavaScript directory without a config file with default options, and finds
   imports that lead to no file with `mustNotContain("unresolved-import")`. A use of a global
   such as `process.env` or `fetch` is a reference that every rule sees (`globalApi`). Its warnings
@@ -91,4 +91,4 @@ When the existing tool is the better choice:
   an import.
 - You only need to ban specifiers as text: Biome or oxlint do it, and they do not need
   TypeScript.
-- refpact depends on an API that TypeScript calls unstable. A linter rule does not.
+- archrules depends on an API that TypeScript calls unstable. A linter rule does not.

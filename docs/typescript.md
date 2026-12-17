@@ -1,4 +1,4 @@
-# refpact for TypeScript
+# archrules for TypeScript
 
 [Back to the README](../README.md)
 
@@ -14,7 +14,7 @@ contents of the packages, and by running the API.
 |---|---|
 | `typescript@7.0.2` (`latest`) | No stable API. `import ts from "typescript"` gives only version strings; `createProgram`, `createSourceFile` and `resolveModuleName` do not exist. The package has a client under `typescript/unstable/sync`, `/unstable/async` and `/unstable/ast`. The client starts the native compiler as a child process and asks it for projects, syntax trees and symbols. |
 | `typescript@7.1.0-beta` | The client moves to `typescript/sync`, `typescript/async`, `typescript/ast`. The `unstable/*` paths are gone. `createSnapshot` replaces `updateSnapshot`, `getConfiguredProject` replaces `getProject`, the compiler options move to `project.parsedCommandLine.options`, and the numbers of `SyntaxKind` change. |
-| `@typescript/typescript6` | The JavaScript API of TypeScript 6, as a package to install beside TypeScript 7. It resolves like TypeScript 6, not like TypeScript 7, so refpact does not use it to read a TypeScript 7 project. |
+| `@typescript/typescript6` | The JavaScript API of TypeScript 6, as a package to install beside TypeScript 7. It resolves like TypeScript 6, not like TypeScript 7, so archrules does not use it to read a TypeScript 7 project. |
 
 The 7.0 announcement says: "While TypeScript 7.0 is here, it does not ship with an API" and
 "We expect TypeScript 7.1 to ship with a new (and different) API". The only sign of the 7.0
@@ -24,9 +24,9 @@ TypeScript 7.0 also removed options that older projects use. `baseUrl` gives
 `error TS5102: Option 'baseUrl' has been removed`, and `moduleResolution: node10` and `classic`
 give `error TS5108`. `paths` works without `baseUrl`, relative to the tsconfig file.
 
-refpact reads a project with the `typescript` package that the project has installed, because
+archrules reads a project with the `typescript` package that the project has installed, because
 that is the only way to resolve imports exactly as the project's compiler does. It supports
-TypeScript 5, 6 and 7. `compiler.ts` in `packages/refpact/src/frontend` reads the version of the
+TypeScript 5, 6 and 7. `compiler.ts` in `packages/archrules/src/frontend` reads the version of the
 installed package, loads the backend for it, and fails for any other major version:
 
 - **TypeScript 7:** `native.ts` uses the client of the package, which runs the native
@@ -41,9 +41,9 @@ the compiler that was loaded.
 
 | Version | Command | Status |
 |---|---|---|
-| `typescript@7.0.2` (`latest`) | `pnpm --filter @aoelite/refpact-ts test` | The main target. All tests pass, and every mutation of `cargo xtask mutants ts` is caught. |
-| `typescript@6.0.3` | `pnpm --filter @aoelite/refpact-ts test:ts6` | All tests pass. The mutations are not run with it. |
-| `typescript@7.1.0-beta` | `pnpm --filter @aoelite/refpact-ts test:ts71` | All tests pass. Not a target: it is a beta, its final API can differ, and its calls go through three hand-written interfaces that only the tests check. |
+| `typescript@7.0.2` (`latest`) | `pnpm --filter archrules test` | The main target. All tests pass, and every mutation of `cargo xtask mutants ts` is caught. |
+| `typescript@6.0.3` | `pnpm --filter archrules test:ts6` | All tests pass. The mutations are not run with it. |
+| `typescript@7.1.0-beta` | `pnpm --filter archrules test:ts71` | All tests pass. Not a target: it is a beta, its final API can differ, and its calls go through three hand-written interfaces that only the tests check. |
 
 The peer dependency is `typescript >=5.0.0 <7.2.0`.
 
@@ -57,7 +57,7 @@ TypeScript 5 and 6, an import that the compiler finds below `baseUrl` leads to i
 Add the package as a dev dependency, beside TypeScript and a test runner:
 
 ```sh
-pnpm add --save-dev @aoelite/refpact-ts typescript vitest
+pnpm add --save-dev archrules typescript vitest
 ```
 
 That is the whole setup. The package needs Node and TypeScript. It does not need a Rust
@@ -66,7 +66,7 @@ toolchain: its core is included as WebAssembly.
 ```ts
 // architecture.test.ts
 import { test } from "vitest";
-import { allExcept, anyOf, loadProject, pkg, rule } from "@aoelite/refpact-ts";
+import { allExcept, anyOf, loadProject, pkg, rule } from "archrules";
 
 const app = loadProject("tsconfig.json");
 
@@ -131,7 +131,7 @@ project. The rules are fast after that.
   package that changes is read again.
 
 - **Keep the facts between runs** with `loadProject("tsconfig.json", { cache: true })`. The
-  load writes its facts to `node_modules/.cache/refpact` below the root, and the next load
+  load writes its facts to `node_modules/.cache/archrules` below the root, and the next load
   reads them when nothing that the load read has changed. A text instead of `true` names
   another directory. It is not the default: see below what makes the facts again and what
   does not.
@@ -151,7 +151,7 @@ The kept facts are made again when one of these changes:
   tsconfig file, outside `node_modules` and `.git`, so a file that is added is seen;
 - the names of the installed packages and the text of a lockfile, in those directories and
   in the directories above them;
-- the options of the load, and the version of refpact, of TypeScript or of the runtime.
+- the options of the load, and the version of archrules, of TypeScript or of the runtime.
 
 To check this, a load with kept facts reads each of those files again, but the compiler
 does not run. A file that is added outside the root and outside the directories of the
@@ -183,7 +183,7 @@ const app = loadProject("."); // the directory: its tsconfig.json, its jsconfig.
   has no tsconfig file.
 - **A directory with neither is read with default options:** every file below it except
   `node_modules`, with `allowJs` and the resolution of a bundler (`"module": "preserve"`), so
-  `./db` and `./db.js` both find `db.js`, and `require("./db")` does too. refpact writes this
+  `./db` and `./db.js` both find `db.js`, and `require("./db")` does too. archrules writes this
   config to a temporary directory and deletes it after loading; `configFiles` is then empty.
   A directory without JavaScript or TypeScript files is an error. Write a `jsconfig.json` when
   the defaults do not fit, for example to leave out a `dist` directory or to use the rules
@@ -352,11 +352,11 @@ rule("the ui does not import the database")
   of that file, so a rule can name the package (`pkg("@shop/core")`) or its files
   (`"packages/core/**"`). With `mustBeAcyclicBetween(anyOf("packages/*"))`, each package is a
   slice.
-- **Baselines.** `REFPACT_BASELINE=update` works as in Rust, and `rule.writeBaseline(project,
+- **Baselines.** `ARCHRULES_BASELINE=update` works as in Rust, and `rule.writeBaseline(project,
   baseline)` writes without it. Multiple rules and parallel test workers can share one baseline
   file safely (writes use cross-process file locks and unique temporary files). Use
   `baseline.checkKnownRules(names)` (or `verifyKnownRules`) to fail on orphaned entries of
-  removed or renamed rules, and prune them under `REFPACT_BASELINE=update`.
+  removed or renamed rules, and prune them under `ARCHRULES_BASELINE=update`.
 
 ## Layers, slices, unused files and chains in TypeScript
 
@@ -614,13 +614,13 @@ src/App.svelte:2:12: [a component does not call the api] src/App.svelte uses src
   the TypeScript file that it is; a `name.svelte` beside it is then not read.
 - **A script with `src="..."`** and a script of a type that is not code, such as JSON, are
   left out.
-- **The load is slower:** the compiler asks refpact for each file that it reads. No package
+- **The load is slower:** the compiler asks archrules for each file that it reads. No package
   of Svelte, Vue or Astro is needed.
 
 ## Computed specifiers
 
 `import(..)`, `require(..)`, `require.resolve(..)`, `import.meta.resolve(..)` and
-`new URL(.., import.meta.url)` can take a specifier that is not one string. refpact reads what
+`new URL(.., import.meta.url)` can take a specifier that is not one string. archrules reads what
 the file says of it:
 
 | The code | Gives |
@@ -695,7 +695,7 @@ rule `only the config reads the environment` is violated in 1 place(s):
 
 An import says which names a file takes from another file. It does not say which members of
 a class the file then uses: what `order.add(1)` calls depends on the type of `order`. With
-`resolveMembers`, refpact asks the compiler, and each use of a member is a reference.
+`resolveMembers`, archrules asks the compiler, and each use of a member is a reference.
 
 ```ts
 const app = loadProject("tsconfig.json", { resolveMembers: true });
@@ -732,7 +732,7 @@ src/ui/view.ts:5:9: [the ui does not change orders] src/ui/view.ts uses src/doma
   `may be called through Store.save`. A rule about what code can reach (`mustNotReach`) then
   follows the call. It is not the default: with it, the code that calls an interface uses
   the files that implement it. `ignoringCandidates()` leaves these uses out of a rule.
-  refpact does not check that the class declares the member itself; a class that inherits
+  archrules does not check that the class declares the member itself; a class that inherits
   it is named too.
 - **A use in the file that declares the owner is no reference,** such as `this.total`.
 - **A member of a type without a name is no reference:** an object literal, or a type
@@ -771,8 +771,8 @@ markers:
 |---|---|
 | `console` | a use of the global `console`, as in `console.log(..)`. A local variable or an import named `console` is not one. |
 | `debugger` | a `debugger` statement |
-| `unresolved-import` | an import of a relative path, a `paths` alias or a `#name` of `imports` that leads to no file. The note of the violation is the specifier. An import of a package is never one: refpact does not check that a package is installed. |
-| `computed-import` | an `import(..)`, a `require(..)` or another place that names a module with a specifier that the code computes from a value that refpact does not know, as in `import(name)`. The note is what is known of the specifier, with `*` for the rest. See [computed specifiers](#computed-specifiers). |
+| `unresolved-import` | an import of a relative path, a `paths` alias or a `#name` of `imports` that leads to no file. The note of the violation is the specifier. An import of a package is never one: archrules does not check that a package is installed. |
+| `computed-import` | an `import(..)`, a `require(..)` or another place that names a module with a specifier that the code computes from a value that archrules does not know, as in `import(name)`. The note is what is known of the specifier, with `*` for the rest. See [computed specifiers](#computed-specifiers). |
 
 ```ts
 rule("the library does not print").files(anyOf("src/**")).mustNotContain("console").check(app);
@@ -784,7 +784,7 @@ rule `every import resolves` is violated in 1 place(s):
   src/main.ts:1:22: [every import resolves] src/main.ts contains unresolved-import (./missing)
 ```
 
-refpact has no rules of its own for the conventions of code, as in
+archrules has no rules of its own for the conventions of code, as in
 [Rust](rust.md#conventions-of-the-code). A linter such as oxlint has `no-console` and
 `no-debugger` for a whole project. A rule with a marker is for a convention that depends on
 the file: "only the command line prints".
@@ -841,7 +841,7 @@ rule("the features").files(all()).mustBeAcyclicBetween(anyOf("src/features/*")).
 ```
 
 ```sh
-REFPACT_DIAGRAM=update pnpm test    # writes each diagram file that is not current
+ARCHRULES_DIAGRAM=update pnpm test    # writes each diagram file that is not current
 ```
 
 `layers(..)` and `onionArchitecture(..)` have `diagram`, `checkDiagram` and `verifyDiagram`
@@ -1291,7 +1291,7 @@ The compiler resolves every import with the options of the project that owns the
   JSDoc comment of a JavaScript file, because the compiler makes syntax nodes from such
   comments.
 - **`require("./x")` in a TypeScript file** is not a module reference for the compiler. For a
-  relative path, refpact looks in the file system with the usual extensions and `index`
+  relative path, archrules looks in the file system with the usual extensions and `index`
   files. A package is known by its name in any case. A relative import that leads nowhere is
   reported under the path it names, with the note `not resolved`; only an `unverified` target
   can match it.

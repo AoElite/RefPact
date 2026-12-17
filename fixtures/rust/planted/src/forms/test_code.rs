@@ -16,5 +16,5 @@ mod tests {
 
 #[test]
 fn top_level() {
-    assert!(std::env::var("REFPACT_NO_SUCH_VARIABLE").is_err()); //~ expr std::env::var
+    assert!(std::env::var("ARCHRULES_NO_SUCH_VARIABLE").is_err()); //~ expr std::env::var
 }

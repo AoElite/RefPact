@@ -1,5 +1,5 @@
-# A release: a tag vX.Y.Z, the crates refpact-core and refpact on crates.io, and the package
-# @aoelite/refpact-ts on npm. Run it by hand to release the next version, or push a tag vX.Y.Z whose
+# A release: a tag vX.Y.Z, the crates archrules-core and archrules on crates.io, and the package
+# archrules on npm. Run it by hand to release the next version, or push a tag vX.Y.Z whose
 # version the files already have.
 #
 # How each run chooses what to do, and the secrets it needs: "Releases" in
@@ -27,7 +27,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  PACKAGE: "@aoelite/refpact-ts"
+  PACKAGE: "archrules"
   # Both jobs take the same Node.js, so that the npm that is checked is the npm that publishes.
   NODE_VERSION: 24
 
@@ -104,6 +104,9 @@ jobs:
               mode=bump version="$(cargo xtask bump "$BUMP")"
             fi
           fi
+          # A resumed tag must belong to the same package, including after a rename.
+          test "$(node -p "require('./packages/archrules/package.json').name")" = "$PACKAGE"
+          test "$(cargo xtask bump current)" = "$version"
           echo "::notice::$mode v$version"
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -124,7 +127,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if [ "$MODE" = bump ]; then
-            git add Cargo.toml Cargo.lock packages/refpact/package.json crates/refpact/Cargo.toml
+            git add Cargo.toml Cargo.lock packages/{archrules,refpact}/package.json \
+              crates/{archrules,refpact,refpact-core}/Cargo.toml
             git commit --message "Release v$VERSION"
             git tag --annotate "v$VERSION" --message "v$VERSION"
             git push --atomic origin HEAD:main "v$VERSION"
@@ -143,9 +147,9 @@ jobs:
         run: |
           # The root manifest has `publish = false`, so that only this job publishes.
           sed -i 's/^publish = false$/publish = true/' Cargo.toml
-          for crate in refpact-core refpact; do
+          for crate in archrules-core archrules; do
             status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
-              --user-agent refpact-release "https://crates.io/api/v1/crates/$crate/$VERSION")"
+              --user-agent archrules-release "https://crates.io/api/v1/crates/$crate/$VERSION")"
             case "$status" in
               200) echo "::notice::$crate $VERSION is on crates.io already" ;;
               404) cargo publish --package "$crate" --locked --allow-dirty ;;
@@ -156,7 +160,7 @@ jobs:
       # This job runs the code of the dependencies, so it cannot publish to npm: it makes
       # the file of the package, and the next job publishes that file.
       - name: Pack the TypeScript package
-        working-directory: packages/refpact
+        working-directory: packages/archrules
         run: |
           pnpm build
           npm pkg delete private

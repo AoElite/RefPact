@@ -1,4 +1,4 @@
-# refpact
+# archrules
 
 Architecture tests for **Rust** and **TypeScript**. You write rules about what code may depend
 on, and your usual test runner checks them.
@@ -18,6 +18,8 @@ rule("the domain does not use storage")
 - **Rust:** runs under `cargo test` on stable Rust. It needs no compiler plugin.
 - **TypeScript 5, 6 and 7:** runs under Vitest or `node --test`. The compiler of your project resolves each import. A JavaScript project is read through its `jsconfig.json`, or with default options when it has no config.
 
+Upgrading from RefPact? See [the 0.10 migration guide](docs/migration.md).
+
 ## Contents
 
 - [Rust quick start](#rust-quick-start)
@@ -33,7 +35,7 @@ rule("the domain does not use storage")
 Add the crate as a dev-dependency:
 
 ```sh
-cargo add --dev refpact
+cargo add --dev archrules
 ```
 
 Write the rules in a test file, for example `tests/architecture.rs`:
@@ -41,7 +43,7 @@ Write the rules in a test file, for example `tests/architecture.rs`:
 ```rust
 use std::sync::LazyLock;
 
-use refpact::{all_except, any_of, rule, Crate};
+use archrules::{all_except, any_of, rule, Crate};
 
 static APP: LazyLock<Crate> = LazyLock::new(|| Crate::load(env!("CARGO_MANIFEST_DIR")).unwrap());
 
@@ -71,14 +73,14 @@ module and all modules below it.
 Add the package as a dev dependency, beside TypeScript 5, 6 or 7 and a test runner:
 
 ```sh
-pnpm add --save-dev @aoelite/refpact-ts
+pnpm add --save-dev archrules
 ```
 
 Write the rules in a test file, for example `architecture.test.ts`:
 
 ```ts
 import { test } from "vitest";
-import { anyOf, loadProject, pkg, rule } from "@aoelite/refpact-ts";
+import { anyOf, loadProject, pkg, rule } from "archrules";
 
 const app = loadProject("tsconfig.json");
 
@@ -97,7 +99,7 @@ rule `the user interface does not import the database` is violated in 1 place(s)
   src/ui/view.ts:3:10: [the user interface does not import the database] src/ui/view.ts uses src/db/client.ts#query (import, written as src/db/index.ts#query)
 ```
 
-The report shows that refpact follows a name through a barrel file to the file that declares it.
+The report shows that archrules follows a name through a barrel file to the file that declares it.
 
 ## What you can check
 
@@ -302,7 +304,7 @@ rule("the domain does not use storage")
 ```
 
 ```sh
-REFPACT_BASELINE=update cargo test    # writes the current violations to the file
+ARCHRULES_BASELINE=update cargo test    # writes the current violations to the file
 ```
 
 TypeScript has the same function: `.checkWithBaseline(app, baseline("architecture.baseline"))`.
@@ -313,15 +315,15 @@ TypeScript has the same function: `.checkWithBaseline(app, baseline("architectur
 |---|---|
 | [Rust guide](docs/rust.md) | All rules, patterns, filters, workspaces, baselines, and the limits of the analysis |
 | [TypeScript guide](docs/typescript.md) | All rules, targets, monorepos, supported compiler versions, and the limits of the analysis |
-| [Comparison](docs/comparison.md) | refpact and cargo-pup, ArchUnitRust, clippy, dependency-cruiser and the ESLint rules |
-| [Design](docs/design.md) | The parts of the repository, the dependencies, and how refpact checks itself |
+| [Comparison](docs/comparison.md) | archrules and cargo-pup, ArchUnitRust, clippy, dependency-cruiser and the ESLint rules |
+| [Design](docs/design.md) | The parts of the repository, the dependencies, and how archrules checks itself |
 | [Development](docs/development.md) | How to run the tests and build the API references |
 | [Adding a language](docs/new-language.md) | The one core, its JSON, and what a front end and a binding of a new language must do |
 | [Specification](conformance/SPEC.md) | The exact definition of each rule |
 | [Conformance cases](conformance/CASES.md) | Each rule on example input, with the report that it gives |
 
 > [!IMPORTANT]
-> refpact reads source code and does not run the Rust compiler. It sees macro expansions and
+> archrules reads source code and does not run the Rust compiler. It sees macro expansions and
 > resolves method calls only when you ask for them (`expanding_macros`, `resolving_members`),
 > with rust-analyzer. The TypeScript 7 backend uses a compiler API that TypeScript calls
 > unstable. Read the limits in the
@@ -330,14 +332,14 @@ TypeScript has the same function: `.checkWithBaseline(app, baseline("architectur
 
 ## Coding agents
 
-The repository has a short [skill](skills/refpact/SKILL.md) for coding agents. It tells an
+The repository has a short [skill](skills/archrules/SKILL.md) for coding agents. It tells an
 agent what to do when a rule fails: change the code, or allow one use with an exemption, and
 leave the patterns, the baseline and the severity of the rule as they are. It also tells how
 to read one section of the guide of the installed version, not the whole guide. Run this in
 your project:
 
 ```sh
-npx skills add AoElite/RefPact
+npx skills add AoElite/archrules
 ```
 
 ## License

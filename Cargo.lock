@@ -3,6 +3,27 @@
 version = 4
 
 [[package]]
+name = "archrules"
+version = "0.10.0"
+dependencies = [
+ "archrules-core",
+ "proc-macro2",
+ "serde_json",
+ "syn",
+]
+
+[[package]]
+name = "archrules-core"
+version = "0.10.0"
+
+[[package]]
+name = "archrules-wasm"
+version = "0.10.0"
+dependencies = [
+ "archrules-core",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -34,23 +55,17 @@ dependencies = [
 
 [[package]]
 name = "refpact"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
- "proc-macro2",
+ "archrules",
  "refpact-core",
- "serde_json",
- "syn",
 ]
 
 [[package]]
 name = "refpact-core"
-version = "0.9.0"
-
-[[package]]
-name = "refpact-wasm"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
- "refpact-core",
+ "archrules-core",
 ]
 
 [[package]]

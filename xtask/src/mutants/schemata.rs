@@ -8,8 +8,8 @@
 //! { if __mutant!(1) { <body with mutation 1> } else if __mutant!(2) { ... } else { <body> } }
 //! ```
 //!
-//! `__mutant!(n)` is true when the environment variable `REFPACT_MUTANT` is `n`. The macro is
-//! in `mutant.rs` beside `src`, read with `include!`, so that refpact's analysis of its own
+//! `__mutant!(n)` is true when the environment variable `ARCHRULES_MUTANT` is `n`. The macro is
+//! in `mutant.rs` beside `src`, read with `include!`, so that archrules's analysis of its own
 //! source does not see it.
 //!
 //! A mutation that is not inside the body of a `fn` cannot be switched like this. The caller
@@ -18,20 +18,20 @@
 //! closures.
 //!
 //! The TypeScript mutations use the same rewriting, with a switch on
-//! `globalThis.__refpactMutant`, in blocks that a parser finds (`plan_blocks`).
+//! `globalThis.__archrulesMutant`, in blocks that a parser finds (`plan_blocks`).
 //!
 //! All positions are byte offsets into the text.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MACRO: &str = r#"// Mutant schemata of `cargo xtask mutants`. `__mutant!(n)` is true when the
-// environment variable REFPACT_MUTANT is `n`.
+// environment variable ARCHRULES_MUTANT is `n`.
 #[allow(unused_macros)]
 macro_rules! __mutant {
     ($n:literal) => {{
         static ACTIVE: ::std::sync::OnceLock<u32> = ::std::sync::OnceLock::new();
         *ACTIVE.get_or_init(|| {
-            ::std::env::var("REFPACT_MUTANT").ok().and_then(|value| value.parse().ok()).unwrap_or(0)
+            ::std::env::var("ARCHRULES_MUTANT").ok().and_then(|value| value.parse().ok()).unwrap_or(0)
         }) == $n
     }};
 }
@@ -310,7 +310,7 @@ pub fn rust_branch(number: usize) -> String {
 }
 
 pub fn typescript_branch(number: usize) -> String {
-    format!("if ((globalThis as {{ __refpactMutant?: number }}).__refpactMutant === {number})")
+    format!("if ((globalThis as {{ __archrulesMutant?: number }}).__archrulesMutant === {number})")
 }
 
 /// The text with each body of `by_body` made a schema, and the span of each schema in the new
