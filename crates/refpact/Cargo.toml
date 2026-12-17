@@ -1,49 +1,15 @@
 [package]
 name = "refpact"
-description = "Architecture tests for Rust: rules about what code may depend on, checked as ordinary tests"
+description = "Compatibility re-export of archrules. Use archrules for new projects."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-keywords.workspace = true
-categories.workspace = true
-readme = "../../README.md"
-# The tests read fixtures and conformance cases outside the crate, so they stay out.
-# docs/rust.md is a link to the guide: a coding agent reads it in the installed crate.
-include = ["src/**", "tests/readme_examples.md", "docs/rust.md", "README.md", "LICENSE"]
 publish.workspace = true
-autotests = false
 
 [dependencies]
-refpact-core = { path = "../refpact-core", version = "=0.9.0" }
-syn.workspace = true
-proc-macro2.workspace = true
+archrules = { path = "../archrules", version = "=0.10.0" }
 
 [dev-dependencies]
-# Reads the conformance cases in tests/conformance.rs.
-serde_json.workspace = true
-
-[[test]]
-name = "integration"
-path = "tests/integration.rs"
-
-[[test]]
-name = "baseline_update"
-path = "tests/baseline_update.rs"
-
-[[test]]
-name = "conformance"
-path = "tests/conformance.rs"
-
-[[test]]
-name = "fixtures_compile"
-path = "tests/fixtures_compile.rs"
-
-[[test]]
-name = "own_architecture"
-path = "tests/own_architecture.rs"
-
-[[test]]
-name = "readme_examples"
-path = "tests/readme_examples.rs"
+refpact-core = { path = "../refpact-core" }

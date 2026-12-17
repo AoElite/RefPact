@@ -2,14 +2,14 @@
 
 [Back to the README](../README.md)
 
-refpact has one core, the crate `refpact-core`, which knows no language. To support a
+archrules has one core, the crate `archrules-core`, which knows no language. To support a
 language, you write two parts in it and reuse the core:
 
 | Part | Does | Rust | TypeScript |
 |---|---|---|---|
-| Front end | reads the code and makes a fact set | `crates/refpact/src/rust` | `packages/refpact/src/frontend` |
-| Binding | gives the rules a form for the language's tests, and calls the core | `crates/refpact/src` | `packages/refpact/src` |
-| Core | evaluates rules, prints reports, applies baselines | `crates/refpact-core` | the same, as WebAssembly |
+| Front end | reads the code and makes a fact set | `crates/archrules/src/rust` | `packages/archrules/src/frontend` |
+| Binding | gives the rules a form for the language's tests, and calls the core | `crates/archrules/src` | `packages/archrules/src` |
+| Core | evaluates rules, prints reports, applies baselines | `crates/archrules-core` | the same, as WebAssembly |
 
 Nothing in the core changes for a new language. The words of a language, such as its
 reference kinds, markers and visibilities, are text that the front end gives and the binding
@@ -19,15 +19,15 @@ names.
 
 Choose how the language reaches the core:
 
-- **From Rust:** depend on `refpact-core` and call `Prepared::new(facts)` and
+- **From Rust:** depend on `archrules-core` and call `Prepared::new(facts)` and
   `prepared.evaluate(&rule)`.
 - **From a runtime with WebAssembly** (Node, browsers, Wasmtime, Wasmer, and the hosts that
   embed them): load the file that `cargo xtask wasm` builds. It imports nothing and exports
   `memory` and four functions. [SPEC section 8](../conformance/SPEC.md#8-the-json-of-the-core)
-  describes them, and [`packages/refpact/src/core/wasm.ts`](../packages/refpact/src/core/wasm.ts)
+  describes them, and [`packages/archrules/src/core/wasm.ts`](../packages/archrules/src/core/wasm.ts)
   uses them in about 60 lines.
 - **From a language with a C interface** (Python, Go, the JVM, .NET, and others): build
-  `crates/refpact-wasm` for the platform instead of WebAssembly. It is a `cdylib`, so the same
+  `crates/archrules-wasm` for the platform instead of WebAssembly. It is a `cdylib`, so the same
   four functions are a native library.
 
 In every case the binding sends JSON: the fact set once, with `load-facts`, then each rule
@@ -153,7 +153,7 @@ A language is supported when these pass:
 
 1. **The conformance cases through the binding.** Run every case of `conformance/cases`
    through the binding's call into the core, as
-   [`conformance.test.ts`](../packages/refpact/tests/conformance.test.ts) does. Fail when the
+   [`conformance.test.ts`](../packages/archrules/tests/conformance.test.ts) does. Fail when the
    number of cases that ran is not the number in the directory.
 2. **A planted fixture.** A small project of the language with one violation of each form
    that the front end detects, marked in a comment, and a test that finds each one and

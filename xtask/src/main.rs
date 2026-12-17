@@ -1,4 +1,4 @@
-//! The tasks of the refpact repository. Run them with `cargo xtask <task>`.
+//! The tasks of the archrules repository. Run them with `cargo xtask <task>`.
 //!
 //! - `bump current|patch|minor|major|X.Y.Z` sets the version of the crate and of the
 //!   TypeScript package together. See `bump.rs`.

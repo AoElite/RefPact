@@ -1,7 +1,7 @@
-# refpact core specification
+# archrules core specification
 
-This document defines the language-neutral core. The core is the Rust crate `refpact-core`
-in `crates/refpact-core`, and it must behave as written here. The Rust crate calls it
+This document defines the language-neutral core. The core is the Rust crate `archrules-core`
+in `crates/archrules-core`, and it must behave as written here. The Rust crate calls it
 directly. Every other language calls it through the JSON of section 8: the TypeScript package
 runs it as WebAssembly. The files in `cases/` are the executable form of this document. The
 tests run all of them against the core directly, through its JSON, and from TypeScript.
@@ -653,10 +653,10 @@ report:
 
 ```
 rule `<name>`: the diagram <file> is not the diagram of the code.
-Run the tests with REFPACT_DIAGRAM=update to write the diagram again.
+Run the tests with ARCHRULES_DIAGRAM=update to write the diagram again.
 ```
 
-When the environment variable `REFPACT_DIAGRAM` is `update`, the check writes the diagram
+When the environment variable `ARCHRULES_DIAGRAM` is `update`, the check writes the diagram
 to a file that is not current, and passes. A file that is current is not written. The errors of the diagram come before the file is read or written.
 
 ## 5. Errors
@@ -990,8 +990,8 @@ A rule that gives errors (section 5) gives the same errors with a baseline.
 ## 8. The JSON of the core
 
 A binding in another language than Rust calls the core with JSON requests and gets JSON
-answers. The crate `refpact-core` answers them in `wire::Session`, and the crate
-`refpact-wasm` gives a session to any language that runs WebAssembly. The shapes are those of
+answers. The crate `archrules-core` answers them in `wire::Session`, and the crate
+`archrules-wasm` gives a session to any language that runs WebAssembly. The shapes are those of
 the model above, with two changes: a path or a pattern is a list of segments, never joined
 text, and a key of more than one word is written in camelCase, as `itemKinds`, `ignoreTags`
 and `anyOf`. A tagged value names its form in `type`, in the words of section 4 joined with
@@ -1102,9 +1102,9 @@ a rule are not such a reason: they are the answer of `evaluate`, as section 5 ha
 
 The WebAssembly module exports `memory` and four functions, and imports nothing:
 
-1. `refpact_alloc(len)` reserves `len` bytes and returns their address. The caller writes the
+1. `archrules_alloc(len)` reserves `len` bytes and returns their address. The caller writes the
    request there, as UTF-8.
-2. `refpact_call(address, len)` answers the request and frees its bytes. It returns 0 for an
+2. `archrules_call(address, len)` answers the request and frees its bytes. It returns 0 for an
    answer and 1 for a request that is not valid.
-3. `refpact_answer()` and `refpact_answer_len()` give the address and the length of the text:
+3. `archrules_answer()` and `archrules_answer_len()` give the address and the length of the text:
    the answer, or the reason. The text stays until the next call.

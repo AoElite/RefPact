@@ -2,10 +2,10 @@ target/
 node_modules/
 dist/
 # The core as WebAssembly, built by `cargo xtask wasm`
-packages/refpact/wasm/
+packages/archrules/wasm/
 *.tsbuildinfo
 out/
-packages/.refpact-mutation-*/
+packages/.archrules-mutation-*/
 # Leftover lock or partial temp files if a baseline/diagram update is killed mid-write
 *.baseline.lock
 *.partial.*

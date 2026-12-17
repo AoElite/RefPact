@@ -67,7 +67,7 @@ jobs:
         with:
           # No step pushes, so the token does not stay in the git configuration.
           persist-credentials: false
-      # The package runs the core of the crate refpact-core, built as WebAssembly.
+      # The package runs the core of the crate archrules-core, built as WebAssembly.
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -93,9 +93,9 @@ jobs:
       - name: Fixture app under bun test
         run: pnpm --filter fixture-app test:bun
       - name: Package tests with TypeScript 6
-        run: pnpm --filter @aoelite/refpact-ts test:ts6
+        run: pnpm --filter archrules test:ts6
       - name: Package tests with TypeScript 7.1 (beta)
-        run: pnpm --filter @aoelite/refpact-ts test:ts71
+        run: pnpm --filter archrules test:ts71
 
   docs:
     name: API references

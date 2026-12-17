@@ -1,11 +1,11 @@
 {
-  "name": "refpact-workspace",
+  "name": "archrules-workspace",
   "private": true,
-  "description": "Workspace of the TypeScript side of refpact. The Rust side is the Cargo workspace in the same directory.",
+  "description": "Workspace of the TypeScript side of archrules. The Rust side is the Cargo workspace in the same directory.",
   "scripts": {
-    "build": "pnpm --filter @aoelite/refpact-ts build",
-    "typecheck": "pnpm --filter @aoelite/refpact-ts typecheck",
-    "test": "pnpm --filter @aoelite/refpact-ts build && pnpm --filter @aoelite/refpact-ts exec vitest run && pnpm --filter fixture-app test && pnpm --filter fixture-app test:node",
-    "api-docs": "node -e \"const { spawn } = require('node:child_process'); const run = (cmd, args) => new Promise((resolve) => spawn(cmd, args, { stdio: 'inherit', shell: process.platform === 'win32' }).on('exit', (code) => resolve(code ?? 1))); Promise.all([run('cargo', ['doc', '--package', 'refpact', '--package', 'refpact-core', '--no-deps']), run('pnpm', ['--filter', 'refpact-api-docs', 'build'])]).then((codes) => process.exit(codes.find((c) => c !== 0) ?? 0));\""
+    "build": "pnpm --filter archrules build",
+    "typecheck": "pnpm --filter archrules typecheck",
+    "test": "pnpm --filter archrules build && pnpm --filter archrules exec vitest run && pnpm --filter fixture-app test && pnpm --filter fixture-app test:node",
+    "api-docs": "node -e \"const { spawn } = require('node:child_process'); const run = (cmd, args) => new Promise((resolve) => spawn(cmd, args, { stdio: 'inherit', shell: process.platform === 'win32' }).on('exit', (code) => resolve(code ?? 1))); Promise.all([run('cargo', ['doc', '--package', 'archrules', '--package', 'archrules-core', '--no-deps']), run('pnpm', ['--filter', 'archrules-api-docs', 'build'])]).then((codes) => process.exit(codes.find((c) => c !== 0) ?? 0));\""
   }
 }

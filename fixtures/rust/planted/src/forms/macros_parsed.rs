@@ -1,5 +1,5 @@
 //! One line for each macro whose arguments are parsed. The list is
-//! `EXPRESSION_LIST_MACROS` and `OTHER_PARSED_MACROS` in `refpact`.
+//! `EXPRESSION_LIST_MACROS` and `OTHER_PARSED_MACROS` in `archrules`.
 
 use std::fmt::Write as _;
 

@@ -1,7 +1,7 @@
 //! `cargo xtask wasm`: builds the core as WebAssembly for the TypeScript package.
 //!
-//! The module is `crates/refpact-wasm`, built with the `wasm` profile of the workspace and
-//! copied to `packages/refpact/wasm/refpact_core.wasm`, where the package loads it. The copy
+//! The module is `crates/archrules-wasm`, built with the `wasm` profile of the workspace and
+//! copied to `packages/archrules/wasm/archrules_core.wasm`, where the package loads it. The copy
 //! is written only when it changed, so a watcher sees no change after a build that did not
 //! change the core.
 
@@ -27,7 +27,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "build",
             "--quiet",
             "--package",
-            "refpact-wasm",
+            "archrules-wasm",
             "--profile",
             "wasm",
         ])
@@ -64,11 +64,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .join("target")
         .join(TARGET)
         .join("wasm")
-        .join("refpact_wasm.wasm");
+        .join("archrules_wasm.wasm");
     let bytes = std::fs::read(&built)
         .map_err(|error| format!("cannot read {}: {error}", built.display()))?;
-    let dir = root.join("packages").join("refpact").join("wasm");
-    let copy = dir.join("refpact_core.wasm");
+    let dir = root.join("packages").join("archrules").join("wasm");
+    let copy = dir.join("archrules_core.wasm");
     if std::fs::read(&copy).ok().as_deref() != Some(bytes.as_slice()) {
         std::fs::create_dir_all(&dir)
             .and_then(|()| std::fs::write(&copy, &bytes))

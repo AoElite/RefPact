@@ -1,4 +1,4 @@
-# refpact for Rust
+# archrules for Rust
 
 [Back to the README](../README.md)
 
@@ -10,7 +10,7 @@ the limits of the analysis.
 Add the crate as a dev-dependency:
 
 ```sh
-cargo add --dev refpact
+cargo add --dev archrules
 ```
 
 That is the whole setup. The crate runs `cargo` and `rustc`, and `rust-analyzer` when you load
@@ -21,7 +21,7 @@ Write rules in a test file, for example `tests/architecture.rs`:
 ```rust
 use std::sync::LazyLock;
 
-use refpact::{all_except, any_of, rule, unsafe_code, Crate};
+use archrules::{all_except, any_of, rule, unsafe_code, Crate};
 
 static APP: LazyLock<Crate> = LazyLock::new(|| Crate::load(env!("CARGO_MANIFEST_DIR")).unwrap());
 
@@ -59,11 +59,11 @@ rule `files are opened in the platform layer only` is violated in 2 place(s):
   src/cache.rs:17:9: [files are opened in the platform layer only] crate::cache uses std::fs::write (expr, through the `use` at line 3)
 ```
 
-A test build has no optimization, so refpact runs at about half of its speed. A few lines in
+A test build has no optimization, so archrules runs at about half of its speed. A few lines in
 `Cargo.toml` change that: see [speed of the tests](#speed-of-the-tests).
 
 Five example rules, as a project writes them, are in
-[`crates/refpact/tests/five_rules.rs`](../crates/refpact/tests/five_rules.rs).
+[`crates/archrules/tests/five_rules.rs`](../crates/archrules/tests/five_rules.rs).
 
 ## Rule vocabulary
 
@@ -580,9 +580,9 @@ onion_architecture("the shop")
 
 ### Conventions of the code
 
-refpact has no rules of its own for the conventions of code, such as "no `println!`" or
+archrules has no rules of its own for the conventions of code, such as "no `println!`" or
 "no `todo!`". Clippy has them for a whole crate (`print_stdout`, `todo`, `exit`), and it is
-the better tool for that. A rule of refpact is for a convention that depends on the
+the better tool for that. A rule of archrules is for a convention that depends on the
 module: a macro, a function or a marker that only some modules may use.
 
 ```rust
@@ -709,7 +709,7 @@ rule("the parts of the crate")
 ```
 
 ```sh
-REFPACT_DIAGRAM=update cargo test    # writes each diagram file that is not current
+ARCHRULES_DIAGRAM=update cargo test    # writes each diagram file that is not current
 ```
 
 - The name of the file gives the format: `.md` is a Markdown file with the Mermaid diagram
@@ -1203,16 +1203,16 @@ A workspace load does the same for all members, with one run of rust-analyzer.
 - **It is not the default.** Without the option, a load reads the syntax only. Method calls
   and field accesses are then no references, and a rule that names their kinds is an error.
   `Crate::from_memory` reads the syntax only, because rust-analyzer reads files on disk.
-- **The first load takes seconds, not milliseconds.** On the workspace of refpact, 21,000
+- **The first load takes seconds, not milliseconds.** On the workspace of archrules, 21,000
   lines, rust-analyzer needs about 7 seconds; a load of the syntax takes 0.2 seconds.
-- **The index is kept** in the `target` directory of the code, in `refpact-index`
+- **The index is kept** in the `target` directory of the code, in `archrules-index`
   (in `CARGO_TARGET_DIR` when that is set), one file for each directory that was loaded. It
   is not kept in a directory that other users of the machine can write to: a rule is checked
   against what the index says. The next load reads it and is as fast as a load of
   the syntax. The index is made again when the text of a source file, of a
   `Cargo.toml` of the code or of `Cargo.lock` changes, and when the version of rust-analyzer
   changes. A change to a dependency that is given by a path outside the code does not make
-  it again: delete the directory `refpact-index` then.
+  it again: delete the directory `archrules-index` then.
 - **The code must be a package that Cargo can read,** with its dependencies. rust-analyzer
   writes to the `target` directory of the package.
 - **Two kinds are added:** `Kind::MethodCall` and `Kind::Field`. Every rule about uses sees
@@ -1261,7 +1261,7 @@ A workspace load does the same for all members, with one run of rust-analyzer.
 - **A method of a type without a name** has no path: `&T`, slices, tuples and arrays. Such a
   call gives no reference.
 - The format of the index is the own format of rust-analyzer. A new toolchain can change it;
-  the tests of refpact run it, so such a change shows there.
+  the tests of archrules run it, so such a change shows there.
 
 ### Workspaces
 
@@ -1501,7 +1501,7 @@ an error.
 
 A baseline is a file of violations that a project accepts for now, so that a rule can be
 turned on before the code is clean. **A baseline is off unless the test names it.** Plain
-`check` never reads a baseline file and never reads `REFPACT_BASELINE`.
+`check` never reads a baseline file and never reads `ARCHRULES_BASELINE`.
 
 ```rust
 let baseline = Baseline::file(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/architecture.baseline"));
@@ -1513,7 +1513,7 @@ rule("the domain does not use storage")
 ```
 
 ```sh
-REFPACT_BASELINE=update cargo test    # writes the current violations of these rules to the file
+ARCHRULES_BASELINE=update cargo test    # writes the current violations of these rules to the file
 ```
 
 - `check_with_baseline` fails for a violation that the file does not accept.
@@ -1532,7 +1532,7 @@ REFPACT_BASELINE=update cargo test    # writes the current violations of these r
 - Several rules can share one file, including across parallel test binaries (updates use a
   cross-process lock file and unique temporary files). A write replaces the lines of its own
   rule only. Use `baseline.check_known_rules([..])` (or `verify_known_rules`) to fail on
-  orphaned entries of removed or renamed rules, and prune them with `REFPACT_BASELINE=update`.
+  orphaned entries of removed or renamed rules, and prune them with `ARCHRULES_BASELINE=update`.
 - A file that does not exist is an empty baseline.
 - `rule.write_baseline(&code, &baseline)` writes without the environment variable.
 - A rule that cannot be checked is an error with a baseline too, and nothing is written.
@@ -1587,14 +1587,14 @@ rule("files are opened in the platform layer only")
 
 ### Speed of the tests
 
-`cargo test` builds refpact without optimization, and most of the time of a test goes to
-reading the source of your crate. Tell Cargo to optimize refpact and its parser in test
+`cargo test` builds archrules without optimization, and most of the time of a test goes to
+reading the source of your crate. Tell Cargo to optimize archrules and its parser in test
 builds. Put this in the `Cargo.toml` of your crate, or of the workspace root if you have one:
 
 ```toml
-[profile.dev.package.refpact]
+[profile.dev.package.archrules]
 opt-level = 3
-[profile.dev.package.refpact-core]
+[profile.dev.package.archrules-core]
 opt-level = 3
 [profile.dev.package.syn]
 opt-level = 3
@@ -1799,7 +1799,7 @@ that depend on types. It does not run the compiler, and it does not read crates 
 - **rust-analyzer reads one configuration:** that of this machine with default features by
   default, or the `.features([..])` and `.target(..)` configured on the load. A method call in
   code that this configuration leaves out is not resolved.
-- **Other crates are read by rust-analyzer only.** refpact does not parse them. With
+- **Other crates are read by rust-analyzer only.** archrules does not parse them. With
   `resolving_members()`, the index gives the path of the definition for each path into
   another crate, and the reference has it as a second path:
   - A re-export in another crate is followed. `rand::rngs::OsRng` is also a use of
@@ -1822,7 +1822,7 @@ that depend on types. It does not run the compiler, and it does not read crates 
   not wait without end for a tool that waits for a lock or for the network.
 - **Cargo says what the manifests mean.** A load of a directory with a `Cargo.toml` runs
   `cargo metadata` for the packages, the names of their crates, their root files and the
-  dependencies that a manifest renames. refpact reads `Cargo.toml` itself only for the line
+  dependencies that a manifest renames. archrules reads `Cargo.toml` itself only for the line
   of a dependency. A directory without a `Cargo.toml` is one crate with the root
   `src/lib.rs` or `src/main.rs`, and `Crate::from_memory` runs nothing.
 - **Without a `use`, a name is a crate.** In `foo::bar()`, if no `use`, item or glob import

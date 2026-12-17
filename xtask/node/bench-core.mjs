@@ -10,8 +10,8 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-// REFPACT_BENCH_CORE names another entry of a core, to compare two builds.
-const entry = pathToFileURL(process.env.REFPACT_BENCH_CORE ?? path.join(here, "../../packages/refpact/src/core/index.ts")).href;
+// ARCHRULES_BENCH_CORE names another entry of a core, to compare two builds.
+const entry = pathToFileURL(process.env.ARCHRULES_BENCH_CORE ?? path.join(here, "../../packages/archrules/src/core/index.ts")).href;
 const { evaluate } = await import(entry);
 
 const unitCount = Number(process.argv[2] ?? 3000);

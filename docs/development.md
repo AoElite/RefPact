@@ -8,8 +8,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo xtask mutants rust                        # each detection has a test that fails without it (about 40 s)
 ```
 
-The TypeScript side. The package runs the core of the crate `refpact-core`, built as
-WebAssembly into `packages/refpact/wasm`. `pnpm test` and the build make it with
+The TypeScript side. The package runs the core of the crate `archrules-core`, built as
+WebAssembly into `packages/archrules/wasm`. `pnpm test` and the build make it with
 `cargo xtask wasm`, which needs the target once: `rustup target add wasm32-unknown-unknown`.
 
 ```sh
@@ -18,8 +18,8 @@ cargo xtask wasm                                # the core for the package; run 
 node xtask/node/bench-core.mjs                  # times the core from TypeScript on 3000 files and 120000 imports
 pnpm test                                       # build, package tests with TypeScript 7.0.2, and the fixture under Vitest and node --test
 pnpm typecheck
-pnpm --filter @aoelite/refpact-ts test:ts6                  # the package tests with TypeScript 6.0.3
-pnpm --filter @aoelite/refpact-ts test:ts71                 # the package tests with TypeScript 7.1.0-beta
+pnpm --filter archrules test:ts6                  # the package tests with TypeScript 6.0.3
+pnpm --filter archrules test:ts71                 # the package tests with TypeScript 7.1.0-beta
 cargo xtask mutants ts                          # the same proof for the TypeScript detections (about 25 s)
 ```
 
@@ -35,27 +35,27 @@ whose name or file contains it, so after a change to one file you can check only
 how a rule is evaluated; the ordinary tests are enough for other changes.
 
 Nothing waits without end. A test of the package has 60 seconds
-([`vitest.config.ts`](../packages/refpact/vitest.config.ts)), each program that a test or a
+([`vitest.config.ts`](../packages/archrules/vitest.config.ts)), each program that a test or a
 task starts has a limit after which it is stopped, and each CI job has 30 minutes. The test
 files of the package share their imports in four workers, which is faster than one new
 worker for each file.
 
-The tests in `crates/refpact/tests/calls.rs` run rust-analyzer on the fixture
+The tests in `crates/archrules/tests/calls.rs` run rust-analyzer on the fixture
 `fixtures/rust/calls`, and fail without it: `rustup component add rust-analyzer`.
 
-The tasks of the repository are Rust, in the crate [`xtask`](../xtask), so working on refpact
+The tasks of the repository are Rust, in the crate [`xtask`](../xtask), so working on archrules
 needs only Rust and Node. The mutations are listed in
 [`xtask/src/mutants/list.rs`](../xtask/src/mutants/list.rs). The `ts` suite also runs Node,
 for Vitest and for the TypeScript parser, in the two helpers in [`xtask/node`](../xtask/node).
 
-`pnpm --filter @aoelite/refpact-ts test` runs the conformance cases, the planted fixture, the rule tests,
+`pnpm --filter archrules test` runs the conformance cases, the planted fixture, the rule tests,
 and the compiler on both fixtures. The conformance cases run three ways: against the core in
 Rust, through its JSON in Rust, and from TypeScript through WebAssembly. A test that runs
-Vitest by itself uses the module that is in `packages/refpact/wasm`, so build it again after a
+Vitest by itself uses the module that is in `packages/archrules/wasm`, so build it again after a
 change to the core; the loader fails with a clear message when the module is missing or
 speaks another version of the JSON.
 
-The fixtures are real crates that compile on stable. `crates/refpact/tests/fixtures_compile.rs`
+The fixtures are real crates that compile on stable. `crates/archrules/tests/fixtures_compile.rs`
 runs `cargo check` on them. They depend only on the stub crates in `fixtures/rust/stubs`, so
 they build without network access.
 
@@ -72,8 +72,8 @@ on each pull request:
 
 ## Releases
 
-A release is a tag `vX.Y.Z`, the crates `refpact-core` and `refpact` on crates.io, and the
-package `@aoelite/refpact-ts` on npm.
+A release is a tag `vX.Y.Z`, the crates `archrules-core` and `archrules` on crates.io, and the
+package `archrules` on npm.
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) makes it in one of two
 ways:
 
@@ -96,8 +96,8 @@ ways:
   `major`, or an exact `X.Y.Z`), commit, and push the tag `vX.Y.Z`. The workflow checks that
   the tag matches the files, runs the tests, and publishes.
 
-The version is in `Cargo.toml`, `Cargo.lock`, `packages/refpact/package.json` and the exact
-version of `refpact-core` that `crates/refpact/Cargo.toml` requires.
+The version is in the workspace manifest and lockfile, both npm manifests, and the exact
+Rust dependencies of the binding and compatibility crates.
 `cargo xtask bump` changes all of them; `cargo xtask bump current` prints it and fails
 when they disagree.
 
@@ -105,19 +105,39 @@ A version that is published cannot be changed or published again.
 
 The root `Cargo.toml` keeps `publish = false` and the package keeps `"private": true`, so
 `cargo publish` and `npm publish` from a checkout fail. Only the release job removes them,
-in its own copy. `crates/refpact-wasm` and `xtask` have their own `publish = false` and are
+in its own copy. `crates/archrules-wasm` and `xtask` have their own `publish = false` and are
 never published.
 
 A push made with the `GITHUB_TOKEN` of the run does not start other workflows, so CI does
 not run on the release commit; the release job tests it instead.
+
+### Transition from RefPact
+
+The last RefPact release is `v0.9.0`. Start archrules at `v0.10.0` and keep the old tags.
+When resuming a release, the workflow checks the package name and version on the tag.
+The workflow publishes only the new names. The compatibility packages need a separate
+release after the new packages have been verified.
+
+1. Check that the repository URLs resolve, that the new registry names can be published,
+   and that the release credentials cover the new names. Configure npm trusted publishing
+   for the new package and repository separately.
+2. After the main release, install the published packages in clean Rust and TypeScript
+   projects and run existing architecture tests, including a saved baseline.
+3. From a disposable checkout of the same tag, enable publishing as in the release job.
+   Package `refpact-core` and `refpact` against their matching published dependencies.
+   For `@aoelite/refpact-ts`, remove `private` in that checkout and use `pnpm pack` in
+   `packages/refpact` so `workspace:*` becomes the exact published version. Inspect the
+   tarball and test both import names before releasing the wrappers.
+4. Verify installs through the old names before adding deprecation notices linking to
+   [the migration guide](migration.md). Leave published versions available.
 
 **Before the first release:**
 
 1. Make the repository public. The pages of the packages on crates.io and npm link to the
    documents in it.
 2. Add two secrets to the repository: `CARGO_REGISTRY_TOKEN`, a crates.io token that can
-   publish new crates, and `NPM_TOKEN`, an npm token that can publish to the scope
-   `@aoelite`. npm refuses the name `refpact` without a scope, as too similar to `react`.
+   publish new crates, and `NPM_TOKEN`, an npm token that can publish the unscoped
+   package `archrules`.
 
 **After the first release**, npm can trust the workflow, and the token is not needed. A
 package has these settings only when it is published, so the first release needs the token.
@@ -139,7 +159,7 @@ Three parts of the documentation are generated, and each is checked by a test or
 ```sh
 pnpm api-docs                                   # both API references
 cargo doc --workspace --no-deps --open          # the Rust API reference only, in target/doc
-pnpm --filter refpact-api-docs build            # the TypeScript API reference only, in packages/api-docs/out
+pnpm --filter archrules-api-docs build            # the TypeScript API reference only, in packages/api-docs/out
 ```
 
 - **API references.** They come from the doc comments. Each public item must have one: the
@@ -147,7 +167,7 @@ pnpm --filter refpact-api-docs build            # the TypeScript API reference o
   TypeDoc stops on an item without a comment. TypeDoc does not run on TypeScript 7, so
   `packages/api-docs` has its own TypeScript 6. It reads the same source.
 - **The Rust examples of the README and of `docs/`.** `cargo test` compiles each one. The
-  examples are copied to `crates/refpact/tests/readme_examples.md` with the lines that they
+  examples are copied to `crates/archrules/tests/readme_examples.md` with the lines that they
   need to compile, and a test fails when that file is not what the documents give. They are
   compiled and not run, because they name the modules of an example project.
 - **[`conformance/CASES.md`](../conformance/CASES.md).** It shows each conformance case as text:
@@ -157,13 +177,13 @@ pnpm --filter refpact-api-docs build            # the TypeScript API reference o
 To write the two generated files again:
 
 ```sh
-REFPACT_UPDATE_README_EXAMPLES=1 cargo test -p refpact --test readme_examples
-REFPACT_UPDATE_CASES=1 cargo test -p refpact --test conformance
+ARCHRULES_UPDATE_README_EXAMPLES=1 cargo test -p archrules --test readme_examples
+ARCHRULES_UPDATE_CASES=1 cargo test -p archrules --test conformance
 ```
 
 The TypeScript examples of the documents are not compiled.
 
-Two documents are for coding agents: [`skills/refpact/SKILL.md`](../skills/refpact/SKILL.md)
+Two documents are for coding agents: [`skills/archrules/SKILL.md`](../skills/archrules/SKILL.md)
 and [`context7.json`](../context7.json). They are written by hand, and the test
 `readme_examples` fails when one names a function, a line of a report or a file that the code
 and the guides do not have. The skill reads the guides in the installed crate and package.

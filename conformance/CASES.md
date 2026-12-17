@@ -2,7 +2,7 @@
 
 This file shows what each case in `cases/` gives: the facts of each file, and for each
 case the rule and the report that the Rust core prints. The conformance test of the
-`refpact` crate makes this file and fails when it is not up to date. Do not edit it.
+`archrules` crate makes this file and fails when it is not up to date. Do not edit it.
 
 `SPEC.md` defines the behaviour. The rule is shown in the JSON encoding of `SPEC.md`,
 section 6.
